@@ -8,17 +8,91 @@ import subprocess
 import sys
 
 import player_profiles as profiles
+import game_code
 import gpu_auto
 import host_power
 import pc_input
 import pad_input
-import optimized_build
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+class Place:
+    """Where a launch finds its files and keeps what it writes: here the source
+    tree. The release's launcher has its own (player.py, D24K)."""
+    settings_file = ROOT / 'config/player-profiles.json'
+    memcards = ROOT / 'saves/local-play'
+    gpu_cache = gpu_auto.DEFAULT_CACHE
+    logs = ROOT / 'build-local' / 'logs'
+    cwd = ROOT
+    missing = 'native candidate missing; run tools/local/build.py first'
 
-def main(argv=None):
+    def begin(self):
+        import disc_lab
+        disc_lab.ensure_game_dir()
+
+    def exe(self):
+        # Developer only (D23AH): DNTTK_EXE runs another build's executable (build-lto,
+        # build-pgo) with the same disc, config and settings; normal launches never set it.
+        if os.environ.get('DNTTK_EXE'):
+            return Path(os.environ['DNTTK_EXE']).resolve()
+        return ROOT / 'build-local' / ('Duke_Nukem__Time_to_Kill_Recompiled' + ('.exe' if os.name == 'nt' else ''))
+
+    def describe(self, exe):
+        import optimized_build
+        return optimized_build.describe_build(exe)   # D62
+
+    def disc(self):
+        return ROOT / 'disc/time-to-kill.cue'
+
+    def game_config(self):
+        # Developer only: DNTTK_GAME_CONFIG points at a private config copy; normal
+        # launches always use game.local.toml.
+        return Path(os.environ.get('DNTTK_GAME_CONFIG') or ROOT / 'game.local.toml')
+
+    def inherited(self):
+        """Extra Popen options for the game."""
+        return {}
+
+    def started(self, game):
+        """The game's process runs (with a session log)."""
+
+    def call(self, command, env):
+        """The game, without a session log."""
+        return game_code.start_patiently(lambda: subprocess.call(command, cwd=self.cwd, env=env, **self.inherited()), 'the game', game_code.Children.log)
+
+    def prepare(self, p):
+        """The prepared disc and the native shards. A failure returns the exit code."""
+        import disc_lab
+        if not self.disc().is_file():
+            validator = ROOT / 'build-tools' / ('sector_check.exe' if os.name == 'nt' else 'sector_check')
+            if not validator.is_file():
+                p.error('prepared disc missing; run tools/local/build.py first')
+            try:
+                dump = disc_lab.find_valid_dump()
+                disc_lab.import_disc(dump, ROOT / 'disc', validator)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+        ensure_movie_shard()
+        result = subprocess.run([sys.executable, str(ROOT / 'tools/local/build_math_overlay.py'),
+                                 '--if-ready', '--quiet'], cwd=ROOT)
+        if result.returncode:
+            print('Geometry math shard unavailable; using the guarded interpreter fallback.', file=sys.stderr)
+        return 0
+
+    def environment(self, env):
+        """What only this place's launches need."""
+
+
+
+def main(argv=None, place=None):
+    place = place or Place()
+    # D24N: a console or log file may lack the letters of a folder name (Windows
+    # code pages); print them escaped instead of stopping.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(errors='backslashreplace')
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--headless', action='store_true')
     p.add_argument('--diagnostics', action='store_true', help='retain dispatch and stopped guest diagnostics, and the SIO/audio history rings')
@@ -32,8 +106,8 @@ def main(argv=None):
     p.add_argument('--settings', action='store_true', help='open terminal settings, save and return without launching')
     p.add_argument('--show-settings', action='store_true', help='print active preferences without launching')
     p.add_argument('--reset-profile', choices=profiles.MODES, help='restore only the named profile defaults')
-    p.add_argument('--settings-file', type=Path, default=ROOT / 'config/player-profiles.json')
-    p.add_argument('--memcard-dir', type=Path, default=ROOT / 'saves/local-play')
+    p.add_argument('--settings-file', type=Path, default=place.settings_file)
+    p.add_argument('--memcard-dir', type=Path, default=place.memcards)
     p.add_argument('--bind', action='append', default=[], metavar='ACTION=INPUT', help='rebind Modernized action; repeat to swap bindings atomically, then return')
     p.add_argument('--show-bindings', action='store_true', help='list selected profile PC bindings and return')
     p.add_argument('--camera', choices=profiles.CAMERAS, help='save Modernized camera selection')
@@ -50,12 +124,14 @@ def main(argv=None):
     p.add_argument('--widescreen', choices=profiles.WIDESCREEN_MODES, help='save Modernized widescreen: off (4:3), 16:9, 16:10, 21:9 or auto (follows the window)')
     p.add_argument('--cpu-timing', choices=profiles.CPU_TIMINGS, help='save Modernized CPU timing model: fast (default; gameplay uses far less host CPU at the same emulated speed) or accurate (full cycle model); Vanilla always uses accurate')
     p.add_argument('--cpu-overclock', type=int, choices=profiles.CPU_OVERCLOCKS, help='save Modernized emulated CPU speed in percent (default 150 keeps busy views at 30 fps; 100 = original; Vanilla always uses 100)')
-    p.add_argument('--play-style', choices=profiles.PLAY_STYLE_MODES, help='save Modernized PLAY STYLE: modern (default; built for mouse and keyboard, fluid motion), classic (the original motion and controls) or custom (your own last mix); a flag for one of its rows makes the mix your own')
+    p.add_argument('--play-style', choices=profiles.PLAY_STYLE_MODES, help='save Modernized PLAY STYLE: modern (default; built for mouse and keyboard, fluid motion), source (modern with the quick starts, stops and strafes of a Source engine game, heavier jumps and automatic climbing), classic (the original motion and controls) or custom (your own last mix); a flag for one of its rows makes the mix your own')
     p.add_argument('--jetpack-fall', choices=profiles.JETPACK_FALLS, help='save Modernized fall after switching the jetpack off: steer (default; keep your speed and steer) or drop (the original); Vanilla always uses drop')
+    p.add_argument('--ground', choices=profiles.GROUNDS, help='save Modernized running: original (default) or source (even acceleration, a short braked stop, the opposite key brakes)')
+    p.add_argument('--jump-weight', choices=profiles.JUMP_WEIGHTS, help='save Modernized jump weight: original (default) or heavy (the same height and reach, up and down sooner)')
     p.add_argument('--air-push', choices=profiles.AIR_PUSHES, help='save Modernized push in a standing jump: strong (default; move where you push for the whole jump) or original')
     p.add_argument('--standing-jump', choices=profiles.STANDING_JUMPS, help='save Modernized standing jump: original (default) or quick (the same height, up and down in half the time)')
     p.add_argument('--high-ledges', choices=profiles.HIGH_LEDGES_MODES, help='save Modernized high ledges: auto (default; the high jump when a ledge ahead needs it) or original')
-    p.add_argument('--grab', choices=profiles.GRABS, help='save Modernized grab: hold (default; hold the grab key) or auto (push toward a ladder or ledge in the air to grab it)')
+    p.add_argument('--grab', choices=profiles.GRABS, help='save Modernized grab: hold (default; hold the interact key), auto (push toward a ladder or ledge in the air to grab it) or climb (auto, and keep walking into a crate or ledge to climb it)')
     p.add_argument('--grab-reach', choices=profiles.GRAB_REACHES, help='save Modernized grab reach: long (default; catches from a little further back) or original')
     p.add_argument('--shimmy', choices=profiles.SHIMMIES, help='save Modernized shimmy: fluid (default; hand over hand along ledges, round corners and under climbable ceilings) or original; Vanilla always uses original')
     p.add_argument('--mantle', choices=profiles.MANTLES, help='save Modernized mantle: calm (default; one smooth pull up and over), quick (twice as fast), flow (takes off before the wall and never stops), nopause (up, then run at once) or original')
@@ -116,10 +192,9 @@ def main(argv=None):
     p.add_argument('--frame-rate', choices=profiles.FRAME_RATES, help="save Modernized frame rate, in new pictures a second: auto (your display's refresh, up to 240), display (the monitor's refresh), original (the original look, about 30), 30, 60, 120, 144, 165, 180, 240 (at most your display's refresh) or unlimited; game speed is unchanged, Vanilla always uses original")
     p.add_argument('--trace-allocations', action='store_true', help='developer (Linux): log every large allocation with its call stack to build-local/logs/alloc-*.log (D23BD; summarize with alloc_trace_report.py)')
     p.add_argument('--no-session-log', action='store_true', help='do not mirror runtime stderr into build-local/logs/session-*.log')
-    p.add_argument('--power-saver', choices=('on', 'off'), help="Linux laptops: hold the desktop's power-saver profile while the game runs, remembered for this computer (default off). For a laptop whose processor brakes on a small power supply (session log: the computer braked its processor)")
+    p.add_argument('--power-saver', choices=('on', 'off'), help="remember POWER SAVER for this computer (default off): the game asks the system to hold the processor back while it runs (Linux power profiles, Windows 11 EcoQoS). For a laptop whose processor brakes on a small power supply (session log: the computer braked its processor)")
     a = p.parse_args(argv)
-    import disc_lab
-    disc_lab.ensure_game_dir()
+    place.begin()
     if not 1024 <= a.debug_port <= 65535:
         p.error('debug port must be in 1024..65535')
     if a.power_saver:
@@ -261,38 +336,14 @@ def main(argv=None):
         print(pc_input.describe(settings['profiles'][settings['active']]['bindings']))
     if a.settings or a.show_settings or a.reset_profile or a.bind or a.show_bindings:
         return 0
-    exe = ROOT / 'build-local' / ('Duke_Nukem__Time_to_Kill_Recompiled' + ('.exe' if os.name == 'nt' else ''))
-    # Developer only (D23AH): DNTTK_EXE runs another build's executable (build-lto,
-    # build-pgo) with the same disc, config and settings; normal launches never set it.
-    if os.environ.get('DNTTK_EXE'):
-        exe = Path(os.environ['DNTTK_EXE']).resolve()
+    exe = place.exe()
     if not exe.is_file():
-        p.error('native candidate missing; run tools/local/build.py first')
-    print(optimized_build.describe_build(exe), flush=True)  # D62
-    prepared = ROOT / 'disc/time-to-kill.cue'
-    if not prepared.is_file():
-        validator = ROOT / 'build-tools' / ('sector_check.exe' if os.name == 'nt' else 'sector_check')
-        if not validator.is_file():
-            p.error('prepared disc missing; run tools/local/build.py first')
-        try:
-            try:
-                dump = disc_lab.find_valid_dump()
-            except ValueError as exc:
-                # Nothing in the game folder: let the player point at the dump.
-                dump = None if a.headless else disc_lab.ask_for_dump(str(exc))
-                if dump is None: raise
-            disc_lab.import_disc(dump, ROOT / 'disc', validator)
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-    ensure_movie_shard()
-    result = subprocess.run([sys.executable, str(ROOT / 'tools/local/build_math_overlay.py'),
-                             '--if-ready', '--quiet'], cwd=ROOT)
-    if result.returncode:
-        print('Geometry math shard unavailable; using the guarded interpreter fallback.', file=sys.stderr)
-    # Developer only: DNTTK_GAME_CONFIG points at a private config copy; normal
-    # launches always use game.local.toml.
-    game_config = Path(os.environ.get('DNTTK_GAME_CONFIG') or ROOT / 'game.local.toml')
+        p.error(place.missing)
+    print(place.describe(exe), flush=True)
+    failed = place.prepare(p)
+    if failed:
+        return failed
+    game_config = place.game_config()
     # D23P2: GRAPHICS. A grade (AUTO: picked from the measured GPU probe) sets
     # its rows for this launch; the menu shows them and saves them back.
     graphics_auto = None
@@ -301,8 +352,8 @@ def main(argv=None):
         grade = mod['controls']['graphics']
         # Only AUTO measures; otherwise the menu's AUTO uses the last measurement.
         if mod['presentation']['renderer'] == 'opengl':
-            graphics_auto = (gpu_auto.resolve_grade(exe, gpu_auto.DEFAULT_CACHE, log=lambda line: print(line, flush=True))
-                             if grade == 'auto' else gpu_auto.cached_grade(exe))
+            graphics_auto = (gpu_auto.resolve_grade(exe, place.gpu_cache, log=lambda line: print(line, flush=True))
+                             if grade == 'auto' else gpu_auto.cached_grade(exe, place.gpu_cache))
         grade = (graphics_auto or 'balanced') if grade == 'auto' else grade
         if grade in profiles.GRAPHICS_GRADES:
             settings = json.loads(json.dumps(settings))
@@ -311,10 +362,10 @@ def main(argv=None):
             print(f"Graphics: {grade}" + (' (AUTO)' if settings['profiles']['modernized']['controls']['graphics'] == 'auto' else ''), flush=True)
     # D23W: AUTO internal resolution, measured once per GPU and driver.
     presentation = settings['profiles'][settings['active']]['presentation']
-    auto_scale = (gpu_auto.resolve(exe, gpu_auto.DEFAULT_CACHE, log=lambda line: print(line, flush=True))
+    auto_scale = (gpu_auto.resolve(exe, place.gpu_cache, log=lambda line: print(line, flush=True))
                   if presentation['internal_scale'] == 0 and presentation['renderer'] == 'opengl' else None)
     command = [str(exe), '--game', str(game_config),
-               '--disc', str(ROOT / 'disc/time-to-kill.cue'),
+               '--disc', str(place.disc()),
                '--memcard-dir', str(a.memcard_dir.resolve()), '--debug-port', str(a.debug_port),
                *profiles.presentation_args(presentation, auto_scale),
                '--presentation-state', str(profiles.presentation_state_path(a.settings_file.resolve())),
@@ -471,14 +522,12 @@ def main(argv=None):
         env.setdefault('PSX_FORENSICS', '0')
     if a.trace_allocations:
         trace_allocations(env)
-    held = host_power.hold(a.settings_file)   # D23AQ
-    try:
-        if a.no_session_log:
-            status = subprocess.call(command, cwd=ROOT, env=env)
-        else:
-            status = run_with_session_log(command, env)
-    finally:
-        host_power.release(held)
+    place.environment(env)
+    env['DNTTK_POWER_SAVER'] = 'on' if host_power.load(a.settings_file) else 'off'   # D23AQ, D24W6: the game asks the system
+    if a.no_session_log:
+        status = place.call(command, env)
+    else:
+        status = run_with_session_log(command, env, place)
     save_menu_settings(a.settings_file)
     save_camera_state(a.settings_file)
     save_presentation_state(a.settings_file, settings['active'])
@@ -586,12 +635,12 @@ def trace_allocations(env, keep=5):
     print(f'allocation trace: {path}', flush=True)
 
 
-def run_with_session_log(command, env, keep=20):
+def run_with_session_log(command, env, place, keep=20):
     """Mirror the runtime's stderr ([TTK input]/[TTK lease] diagnostics) into
-    build-local/logs so a playtest report can be checked afterwards. stdout stays
+    the logs folder so a playtest report can be checked afterwards. stdout stays
     on the terminal untouched; nothing under saves/ is written."""
     import datetime
-    log_dir = ROOT / 'build-local' / 'logs'
+    log_dir = place.logs
     log_dir.mkdir(parents=True, exist_ok=True)
     for stale in sorted(log_dir.glob('session-*.log'))[:-(keep - 1) or None]:
         try:
@@ -600,18 +649,39 @@ def run_with_session_log(command, env, keep=20):
             pass
     path = log_dir / datetime.datetime.now().strftime('session-%Y%m%d-%H%M%S.log')
     print(f'session log: {path}', flush=True)
-    proc = subprocess.Popen(command, cwd=ROOT, env=env, stderr=subprocess.PIPE)
+    proc = game_code.start_patiently(lambda: subprocess.Popen(command, cwd=place.cwd, env=env, stderr=subprocess.PIPE, **place.inherited()),
+                                     'the game', game_code.Children.log)
+    place.started(proc)
+    terminal = getattr(sys.stderr, 'buffer', None)   # none without a console on Windows
+    log = None
     try:
-        with path.open('wb') as log:
-            for line in proc.stderr:
-                sys.stderr.buffer.write(line)
-                sys.stderr.flush()
-                log.write(line)
-                log.flush()
-    except (KeyboardInterrupt, OSError):
-        # Ctrl+C or a failed log write: the game keeps its exit code below.
-        # (No return inside finally: Python 3.14 warns, and it hid errors.)
-        pass
+        try:
+            log = path.open('wb')
+        except OSError:
+            pass
+        # Read to the end whatever happens to the copies: a full pipe stops the game.
+        for line in proc.stderr:
+            if terminal:
+                try:
+                    terminal.write(line)
+                    terminal.flush()
+                except (OSError, ValueError):
+                    terminal = None
+            if log:
+                try:
+                    log.write(line)
+                    log.flush()
+                except OSError:
+                    pass     # a full disk may have room again later
+    except KeyboardInterrupt as e:
+        if getattr(e, 'end_game', False):   # the launcher was ended, not the terminal's Ctrl+C
+            proc.terminate()
+    finally:
+        if log:
+            try:
+                log.close()
+            except OSError:
+                pass
     try:
         return proc.wait()
     except KeyboardInterrupt:

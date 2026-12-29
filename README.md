@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp/actions/workflows/ci.yml"><img src="https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b7bb9" alt="Platform: Linux">
+  <img src="https://img.shields.io/badge/platform-Windows-0078d4" alt="Platform: Windows">
   <img src="https://img.shields.io/badge/disc-SLUS--00583%20(USA)-555" alt="Disc: SLUS-00583 (USA)">
   <a href="https://recomp.fyi/game/duke-nukem-time-to-kill-ps1"><img src="https://img.shields.io/badge/recomp.board-listed-c8102e?labelColor=1a1a1a" alt="Listed on recomp.board"></a>
   <a href="https://playported.com/ports/961-duke-nukem-time-to-kill/"><img src="https://playported.com/badge.svg" alt="Listed on PlayPorted"></a>
@@ -12,18 +13,41 @@
 
 # <img src=".github/readme/icon.png" alt="Game icon: Duke in his red tank top and sunglasses" width="64" align="center">&nbsp; Duke Nukem: Time to Kill - Recompiled
 
-Duke's 1998 PlayStation adventure, rebuilt as a modern PC shooter. Play it in
-first or third person with mouse aim or a gamepad, in widescreen, at up to 240
-frames a second, with dynamic lighting, fluid mantling, and a Duke 3D-style
-jetpack and automap.
+**Duke's 1998 PlayStation adventure is a PC game now.** First or third person,
+mouse aim or gamepad, widescreen, up to 240 frames a second, with dynamic
+lighting, a jetpack and a level map.
 
-This is not an emulator. Your own disc is recompiled into a native PC program,
-with a new renderer, controls, cameras and menus built on top.
+It is not an emulator. The game is rebuilt from your own disc into a native
+program, with a renderer, controls, cameras and menus of our own on top.
 
-**No game data is included.** You need your own USA disc, SLUS-00583.
-Europe/PAL (SLES-01515) is a different release and will not work.
+**No game data is included.** You need your own USA disc, SLUS-00583. The
+European disc (SLES-01515) is a different release and will not work.
 
-[Game manual](GAME_MANUAL.md) | [Status](documentation/00-status.md) | [Job board](MODERNIZATION_JOBS.md) | [Documentation](documentation/README.md)
+<p align="center"><a href="https://youtu.be/CgNDSR__zJg"><img src="https://i.ytimg.com/vi/CgNDSR__zJg/maxresdefault.jpg" alt="Watch the gameplay video on YouTube: Duke Nukem: Time to Kill in first person on PC" width="100%"></a></p>
+<p align="center"><strong>Real gameplay, unedited and unfiltered.</strong> Damn, 29,000 views in 48 hours, lookin' good! <a href="https://youtu.be/CgNDSR__zJg">&#9654; Watch it on YouTube</a></p>
+
+[Controls](#controls) | [Build it](#build-it-yourself) | [Game manual](GAME_MANUAL.md) | [Status](documentation/00-status.md) | [Job board](MODERNIZATION_JOBS.md) | [Documentation](documentation/README.md)
+
+## Controls
+
+| Key | What it does |
+| --- | --- |
+| **W A S D** and mouse | Move and look |
+| **Left click** | Fire |
+| **Space** / **Ctrl** | Jump / crouch |
+| **Shift** / **Caps Lock** | Hold to run / always run |
+| **E** | Use / mantle |
+| **Q** | Kick |
+| **1** to **0** | Weapons |
+| **P** | First person or third person |
+| **H** | Change the third-person camera |
+| **J** | Jetpack |
+| **Tab** | Map |
+| **F6** / **F9** | Quick save / quick load |
+| **Esc** | Pause |
+
+To see or change every key, open **OPTIONS > CONTROLS > KEY BINDINGS** in the
+game. Controllers work too, and have their own list there.
 
 ## This fork
 
@@ -52,11 +76,11 @@ and Linux has not been re-tested since these changes. Framework changes are in
 [Credits](#credits). PSXRecomp is PolyForm Noncommercial, so this fork is
 non-commercial as well. As in the original, **no game data is included**.
 
-## The story so far
+## What we did to Duke
 
 The project started on September 27, 2026 with one goal: Time to Kill on a PC,
 built from the disc, without emulating it. The first level ran within days.
-Since then:
+Then it got out of hand:
 
 - **Modern controls.** WASD moves Duke relative to the camera, the mouse turns
   the camera, and aiming is independent of both. Full controller support. Run
@@ -84,8 +108,9 @@ Since then:
 - **Menus of our own.** Title, pause, options, death and statistics pages,
   redrawn by the port and answering at once.
 - **Things the disc was hiding.** A level atlas mapped every room of every
-  level. It turned up 132 unused voice lines, a Commando Duke, and two
-  unfinished levels that never made the game, which we may return to after
+  level. It turned up 132 unused audio files and two unfinished levels that
+  never made the game. One of them is Commando Duke's own map; until now his
+  costume was only known from multiplayer. We may return to both levels after
   release.
 - **Extras.** Duke 3D-style security monitors, the classic
   cheats, a console with level select and item spawning, and a playable saloon
@@ -94,9 +119,9 @@ Since then:
 More than 700 jobs are finished. The [job board](MODERNIZATION_JOBS.md) has
 every one, with what was done and how it was checked.
 
-## In pictures
+## See it running
 
-All images are captured from this build, at 1024x576.
+Every picture is from this build, at 1024x576.
 
 <p align="center"><img src=".github/readme/light-lava.jpg" alt="First person in the GOLD AND GUNS mine: the lava pit lights the walls and ceiling"></p>
 <p align="center"><em>RELIT lighting in first person: the lava pit lights the mine in GOLD AND GUNS.</em></p>
@@ -120,7 +145,7 @@ mission-item and gadget icons.
 
 <p align="center"><img src=".github/readme/original-art.gif" alt="Ammo counters for the Crossbow, Desert Eagle, Shotgun, Energy Weapon, Laser Gatling, Freezer, RPG and Dynamite, above an energy crystal, three Family Jewels, the skeleton key, a keycard, the medkit and the invincibility icon"></p>
 
-## Vanilla or Modernized
+## The way you remember it, or the way we play it
 
 This fork has Modernized only. The table shows what it changes from the
 original game; Vanilla mode is in the original repository.
@@ -133,7 +158,7 @@ original game; Vanilla mode is in the original repository.
 | Graphics | The original look | GRAPHICS picks SIMPLE to ULTRA for your graphics card; ENHANCED or RELIT lighting; longer draw distance |
 | Extras | None | Duke 3D-style keys, mantling, quick kick, level map, console |
 
-## Build and play
+## Build it yourself
 
 Nothing here runs without your own disc: the program is made by recompiling
 it, so there are no ready-made downloads. One step does everything: it checks
@@ -171,7 +196,7 @@ The disc must be the USA release, SLUS-00583 (`.cue`/`.bin`, CloneCD
 `.img`/`.ccd`/`.sub`, or a raw MODE2/2352 image). The first build takes a
 while. The [manual](GAME_MANUAL.md) covers controls and options.
 
-### Optional: the optimized build
+#### Optional: the optimized build
 
 `build.py` makes the normal build, which is quick to rebuild. For the fastest
 game, build it again with link-time and profile-guided optimization (LTO+PGO)
@@ -193,14 +218,33 @@ which prints which build it launches. `optimized_build.py install --restore`
 puts the normal build back. Details in the
 [build notes](documentation/554-d23ah-lto-pgo-build.md).
 
-## What is in this repository
+### Windows
+
+The Windows version is built on Linux, with
+[llvm-mingw](https://github.com/mstorsjo/llvm-mingw) as the cross-compiler.
+Building on Windows itself has not been tried. Building it needs Podman, CMake,
+Wine for the test start, your disc in `game/`, and about 10 GB.
+
+The first time, training builds play the game by themselves, so that the
+compilers learn what runs most; allow about 2 hours. The
+[release guide](documentation/705-d24-release-guide.md) has the steps. After
+that, one command makes all four downloads, Windows and Linux, in about 20
+minutes, and starts each one once:
+
+```bash
+.venv/bin/python recomp/tools/release/release.py
+```
+
+The Windows part alone is `recomp/tools/release/build_windows.py`.
+
+## What is in here, and what is not
 
 The port's own source is under [recomp/](recomp/): the title code, controls,
 renderer work, patches, build tools and tests. The PSXRecomp framework and the
 shared UI are pinned submodules; our framework changes live in one tracked
 patch that the build applies. The build generates the game code from your disc
-on your machine. No disc image, generated code, compiled game, save or
-extracted art is distributed.
+on your machine. No disc image, generated game code, save or extracted art is
+distributed.
 
 ## Credits
 
@@ -219,6 +263,9 @@ extracted art is distributed.
   launcher and in-game UI, by RetroPortingToolkit (MIT), pinned as `recomp/recomp-ui`.
 - **[3x5 Microfont](https://github.com/nimaid/microfont)** by nimaid (CC0 1.0):
   the Modernized inventory switcher digits.
+- **[Anton](https://github.com/googlefonts/AntonFont)** by the Anton Project
+  Authors and **[Barlow Condensed](https://github.com/jpt/barlow)** by the Barlow
+  Project Authors (SIL Open Font License 1.1): the letters of the setup window.
 - **Original UI art** by MusicMonsterMod, including the inventory frame,
   crosshair, mission-item icons, medkit, steroids, invincibility,
   invisibility, Double Duke, the challenge-item icon and the used-item tick.

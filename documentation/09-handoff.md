@@ -1,3 +1,65 @@
+## 2026-12-29 - D24W9: program files missing at the first start (Needs playtest)
+
+[D24W9](../jobs/project.md#d24w9---program-files-missing-at-the-first-start): a tester's setup of v0.1.0-alpha.2 stopped on Windows because three of the compiler's libraries were not in the unpacked
+folder, though the .zip has them. The setup now checks its own files first and names the lost ones on a page. For the next version; no download was made again.
+After unpacking again, one file was refused for a moment (Permission denied); TRY AGAIN finished the setup. The setup now expects an antivirus
+program to hold files: every step waits up to about three minutes, says so and goes on ([note 719](719-d24w9-antivirus-and-setup.md)). For v0.1.0-alpha.3.
+
+## 2026-12-29 - D08T14, D08AK8, D08AK9 and D36V: grabs and arms, third round for v0.1.0-alpha.2 (Done)
+
+[D08T14](../jobs/traversal.md#d08t14---grab-latches-on-from-any-approach): Grab takes hold of a pushable object from any approach. [D08AK8](../jobs/traversal.md#d08ak8---arms-reach-out-at-curbs-and-street-lamps):
+no reaching out at curbs and lamps while hopping. [D08AK9](../jobs/traversal.md#d08ak9---one-grab-timing-for-every-weapon): the automatic grab catches with every gun as with the sidearm.
+[D36V](../jobs/first-person.md#d36v---forearm-shakes-in-climbs-with-a-weapon-out): no shaking forearm in climbs. Details: [note 718](718-alpha-2-grab-round.md).
+
+v0.1.0-alpha.2 is a private alpha: the source is public, the downloads go to invited testers only.
+
+Passed: 607 Python tests (3 skipped), the native input and controls tests, and CI. The four downloads were made again from 37e5a92: contents checks, first starts of each (Windows under Wine),
+all 21 levels. Not run on this build: the speed comparison and the long tests. User accepted.
+
+## 2026-12-29 - D08AK4 to D08AK6 and D24W8: second round for v0.1.0-alpha.2 (Needs playtest)
+
+After a play test of the first export: the weapon comes back while Duke keeps hopping ([note 715](715-weapon-back-in-the-air.md)), GRAB AUTO and AUTO CLIMB catch chains, poles and
+climbing walls in the air ([note 716](716-d08ah10-chains-and-poles.md)), held hops in SOURCE keep their height ([note 710](710-d08ak-source-style-build.md)), and the view follows
+every report of a very fast mouse ([note 717](717-d24w8-fast-mice.md)). FRAME RATE names UNLIMITED as a test choice and warns when DISPLAY runs over 240.
+
+An independent review of the merge found five faults, all fixed: one in the hop height on crates, one that kept him from a nearer ledge after letting go of a chain, one that slowed the wall climb with
+jump held, and two small ones. Passed on the merged build: 607 Python tests (3 skipped), the native tests, the reported place, six of six poles. Not tested: real Windows, a real fast mouse, a leap from pole to pole.
+
+v0.1.0-alpha.2 was exported again: contents checks and first starts of all four downloads, all 21 levels. The Windows zip under Proton: setup in 105 seconds, two of two closes clean, two of two saves
+whole when the window closed at once. Speed against 0.1.0-alpha.1 at 240, four rounds: 5.5 percent less processor time, every scene passed. At 60 it was not measured again. No download is published.
+
+## 2026-12-28 - D24W and D08AK: v0.1.0-alpha.2 is built (Needs playtest)
+
+[D24W](../jobs/project.md#d24w---first-windows-test-reports) (seven children) and [D08AK](../jobs/traversal.md#d08ak---source-play-style-parent), notes [707](707-d24w5-automatic-mantling.md) to
+[714](714-d24w3-first-person-eye-clear.md), [known limits](706-d24-known-limits.md). New: the SOURCE play style, GRAB: AUTO CLIMB and POWER SAVER; MODERN stays the default. Fixed: the freeze after a
+start (not yet confirmed on the tester's computer), the view through the ceiling in the crate room, a mission item that never came, the Windows program's crash while it
+ends, and an in-between picture shown twice. The half-second stalls under Proton came from
+the processor braking on its supply: the log of a played session shows it, and power saver ended them.
+
+Passed: 604 Python tests, contents checks and first starts of all four downloads, all 21 levels; the Windows zip under Proton, with four of four saves whole when the
+window closed at once. Speed against 0.1.0-alpha.1 with the old training counts: 5.7 percent less processor time at 240 (four rounds). At 60 0.5 percent less, but three rounds
+prove nothing for single scenes, so that row did not pass; the full `speed` test was not run. Late pictures at 240 went up in two scenes (8.9 to 14.8 and 3.0 to 10.5 a minute).
+
+Savestates, the memory card and the settings of alpha 1 work in alpha 2 (the `saves` test names the two new rows and the version as changed settings). Vanilla starts, loads and runs.
+
+Not tested: alpha 2 on real Windows, SOURCE through a whole level. No download is published. Training in parts is D24X.
+
+## 2026-12-28 - D24: the first alpha is built and its source is here (Needs playtest)
+
+[D24](../jobs/project.md#d24--linux--windows-player-build-and-disc-import), D24I to D24N ([design](704-d24-release-design.md), [release guide](705-d24-release-guide.md),
+[known limits](706-d24-known-limits.md)): version 0.1.0-alpha.1 as four downloads: AppImage, `.tar.gz`, Flatpak and a Windows zip, 41 to 85 MB. The
+player puts the disc image in `game/` and starts; the first start makes the game from the disc and links it with our finished program. One command
+makes all four in about 20 minutes. No download is published yet.
+
+Passed: contents checks, a first start of each download, all 21 levels, saves of the older build, clean Linux systems, Windows 11 in a virtual machine and Proton.
+The speed row of the merge gate **failed**: 0.6 percent more processor time than the last commit at 60 and 3.0 at 240, lava 6.8 and movie 8.3 at 240. The
+user accepted about 3 percent; the limits were not moved.
+
+Older faults fixed on the way: a rare permanent freeze (D23AW2), "OUT OF LIST ENTRIES" after many restarts (D22K2), a stop when loading challenge stage saves
+(D22K1) and the broken menu font in Classic (D23AW1). Savestates of the older build open in this one, not the other way around.
+
+Not tested: controllers, Windows 10, Windows on a real graphics card, AMD and Intel cards, macOS. New jobs: D24O to D24V, D23BE to D23BK, D23AW3, D55B.
+
 ## 2026-12-25 - D23AQ: struggle points, the computer braked, not the game (Done, user-accepted)
 
 [D23AQ](../jobs/campaign-performance.md#d23aq---the-field-laptops-struggle-points): on the current computer no room of 23 levels falls behind. Its slow seconds came

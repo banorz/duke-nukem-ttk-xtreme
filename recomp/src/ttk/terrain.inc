@@ -31,9 +31,13 @@ static bool terrain_step_probe(CPUState* cpu) {
 // tucked feet the walking arc lifts the feet about 560 over the floor: tops up
 // to 448 (3.5 of the level's 128 steps) leave room to move on over them.
 static constexpr int32_t walk_jump_reach=448, walk_jump_vy_gap=9268-5445;
-static unsigned walk_arc_takeoffs, walk_speed_releases, high_speed_releases;
-static uint64_t walk_hold_epoch;
-static double walk_hold_speed;
+static PSX_RL unsigned walk_arc_takeoffs, walk_speed_releases, high_speed_releases;
+PSX_RL_COPY(walk_arc_takeoffs) PSX_RL_COPY(walk_speed_releases) PSX_RL_COPY(high_speed_releases)
+static PSX_RL uint64_t walk_hold_epoch;
+PSX_RL_COPY(walk_hold_epoch)
+static PSX_RL double walk_hold_speed;
+PSX_RL_COPY(walk_hold_speed)
+static void source_departure(Vec2& direction,double& speed,bool& slow);   // source_move.inc
 static void terrain_update(CPUState* cpu) {
     const auto& f=input_snapshot(Context::Gameplay);
     const unsigned animation=psx_mod_read_half(player+0x60);
@@ -63,6 +67,7 @@ static void terrain_update(CPUState* cpu) {
        drop>256 && (drop<=768 || run_off) && (!psx_mod_read_word(player+0x20c) || grounded_water_modern())) {
         short_fall=true;fall_velocity_pending=true;fall_walking=!input_running();large_fall=drop>768;
         fall_speed=stride_epoch==f.epoch && (f.move_x || f.move_y)?stride_speed:0;flight_valid=true;flight_epoch=f.epoch;flight_intent=intent;air_cap=0;
+        source_departure(flight_intent,fall_speed,fall_walking);   // D08AK3
         if(large_fall)++run_offs; else ++step_drops;
     }
     if(std::getenv("DNTTK_TRAVERSAL_TRACE") && input_jump_pending())

@@ -36,9 +36,9 @@ struct PropSnapshot {
     bool valid=false;                              // the room table looked sane and held props
     uint64_t level_sig=0;                          // the room table's fingerprint (rooms and their origins)
 };
-// A function-local thread_local: MinGW links one TLS init function for each
-// translation unit of an inline thread_local with a constructor, and fails.
-inline PropSnapshot& prop_snapshot() {thread_local PropSnapshot s;return s;}
+// Inside a function: lld loses the start-up routine of a thread-local variable
+// with a constructor in whole-program optimization for Windows (D24N).
+inline PropSnapshot& prop_snapshot() { static thread_local PropSnapshot s; return s; }
 
 inline PropRef prop_ref(uint32_t o) {
     PropRef r;r.o=o;r.type=(uint16_t)psx_mod_read_half(o+0x2c);

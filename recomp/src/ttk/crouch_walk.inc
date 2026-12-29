@@ -34,17 +34,26 @@ static constexpr unsigned crouch_walk_ticks=30000, crouch_walk_ramp=6, crouch_id
 // D08K12: share standing locomotion's configured speed modifier / RUN MODE.
 // Only travel changes: the crouch hull and distance-driven gait keep ownership.
 // Original swimming's forced shallow-water run must not override this stance.
+static double crouch_walk_speed() {return modern_pace(input_running(false))*300/1024;}   // units a second
 static double crouch_walk_step() {return modern_pace_step(input_running(false));}
 static std::atomic<bool> crouch_walk_owning{false};
 // Host state: which extra clip channel 0 shows (0 = none: the original's own
 // kneel), the gait phase and the remaining pose transition.
-static unsigned crouch_walk_clip,crouch_walk_ramp_left;
-static double crouch_walk_phase,crouch_walk_height,crouch_transition_height;
-static std::array<std::array<double,4>,32> crouch_display_pose{},crouch_transition_pose{};
-static uint32_t crouch_display_mask,crouch_transition_mask;
-static double crouch_transition_t=1.0;
-static double crouch_fire_weight=0.0;
-static unsigned crouch_walk_starts,crouch_walk_updates,crouch_walk_stops,crouch_walk_blocked;
+static PSX_RL unsigned crouch_walk_clip,crouch_walk_ramp_left;
+PSX_RL_COPY(crouch_walk_clip) PSX_RL_COPY(crouch_walk_ramp_left)
+static PSX_RL double crouch_walk_phase,crouch_walk_height,crouch_transition_height;
+PSX_RL_COPY(crouch_walk_phase) PSX_RL_COPY(crouch_walk_height) PSX_RL_COPY(crouch_transition_height)
+static PSX_RL_OBJ std::array<std::array<double,4>,32> crouch_display_pose{},crouch_transition_pose{};
+PSX_RL_COPY(crouch_display_pose) PSX_RL_COPY(crouch_transition_pose)
+static PSX_RL uint32_t crouch_display_mask,crouch_transition_mask;
+PSX_RL_COPY(crouch_display_mask) PSX_RL_COPY(crouch_transition_mask)
+static PSX_RL double crouch_transition_t=1.0;
+PSX_RL_COPY(crouch_transition_t)
+static PSX_RL double crouch_fire_weight=0.0;
+PSX_RL_COPY(crouch_fire_weight)
+static PSX_RL unsigned crouch_walk_starts,crouch_walk_updates,crouch_walk_stops,crouch_walk_blocked;
+PSX_RL_COPY(crouch_walk_starts) PSX_RL_COPY(crouch_walk_updates) PSX_RL_COPY(crouch_walk_stops)
+PSX_RL_COPY(crouch_walk_blocked)
 static bool crouch_walk_modern() {
     const char* v=ttk_live_env("DNTTK_CROUCH");
     return !v || std::strcmp(v,"original");
@@ -70,7 +79,10 @@ static bool crouch_walk_eligible(bool landed=false) {
 // before his model is built (crouch_walk_pose): with a weapon drawn the
 // original armed path resets the legs after the blend, and the pelvis
 // rotation (the lean) is never taken from the channel.
-static uint32_t crouch_pose_from,crouch_pose_to;static double crouch_pose_t;static bool crouch_pose_valid;
+static PSX_RL uint32_t crouch_pose_from,crouch_pose_to; PSX_RL_COPY(crouch_pose_from) PSX_RL_COPY(crouch_pose_to)
+static PSX_RL double crouch_pose_t; PSX_RL_COPY(crouch_pose_t)
+static PSX_RL bool crouch_pose_valid;
+PSX_RL_COPY(crouch_pose_valid)
 static void crouch_walk_channel(uint32_t from,uint32_t to,double t) {
     if(t<0)t=0;if(t>0.98)t=0.98;
     crouch_pose_from=from;crouch_pose_to=to;crouch_pose_t=t;crouch_pose_valid=true;
@@ -100,7 +112,8 @@ static double crouch_frame_pelvis(uint32_t frame) {
 // ticks. Left alone, the host frames' 30000 ticks would hold Duke static for
 // two minutes (user report, 2026-10-22: Duke's whole animation broke and went
 // static).
-static unsigned crouch_walk_releases,crouch_walk_upper_fixes,crouch_mask_fixes;
+static PSX_RL unsigned crouch_walk_releases,crouch_walk_upper_fixes,crouch_mask_fixes;
+PSX_RL_COPY(crouch_walk_releases) PSX_RL_COPY(crouch_walk_upper_fixes) PSX_RL_COPY(crouch_mask_fixes)
 // Put channel ch (0-3) on the first frame of its animation's own clip.
 static bool crouch_channel_restart(unsigned ch) {
     const uint32_t c=player+0x60+0x14*ch;
@@ -203,18 +216,21 @@ static void crouch_walk_update(CPUState* cpu,bool landed=false) {
     }
     double target=crouch_walk_pelvis;
     face_view();
-    if(moving) {
+    const bool drive=source_ground_on();   // D08AK3: with speed left he glides to a stop
+    if(moving || (drive && source.live && source_speed()>0)) {
         // Move through the crouch probe, sliding along a blocked axis.
         const auto dir=movement(view_yaw(),f.move_x,f.move_y);
         const double mag=std::min(1.0,double(std::hypot(f.move_x,f.move_y)));
         const double step_len=crouch_walk_step()*mag;
         int32_t dx=int32_t(std::lround(dir.x*step_len)),dz=int32_t(std::lround(dir.z*step_len));
+        if(drive) {const Vec2 go=source_crouch_step(dir,crouch_walk_speed()*mag);dx=int32_t(go.x);dz=int32_t(go.z);}
         int32_t step=0,mx=dx,mz=dz;
         HullBlock b=crouch_probe(cpu,dx,dz,step,crouch_hull,true);
         if(b!=hull_clear && dx && dz) {
             mx=dx;mz=0;b=crouch_probe(cpu,mx,mz,step,crouch_hull,true);
             if(b!=hull_clear) {mx=0;mz=dz;b=crouch_probe(cpu,mx,mz,step,crouch_hull,true);}
         }
+        if(drive)source_crouch_blocked(b!=hull_clear || !mx!=!dx,b!=hull_clear || !mz!=!dz);
         double moved=0;
         if(b==hull_clear) {
             psx_mod_write_word(player+4,psx_mod_read_word(player+4)+uint32_t(mx));
@@ -306,9 +322,12 @@ using CrouchQuat=std::array<double,4>;   // game order x, y, z, w (unit)
 // Chest lean while firing crouched (degrees from the view look-at): the walk's
 // 62 less a slight raise.
 static constexpr double crouch_fire_lean=50.0;
-static bool crouch_fire_tilting;
-static double tp_low_lean=1;        // D12G: a crouched kick eases the lean (tp_kick_low.inc)
-static double crouch_fire_shown;    // the lean the shoulders were turned back for
+static PSX_RL bool crouch_fire_tilting;
+PSX_RL_COPY(crouch_fire_tilting)
+static PSX_RL double tp_low_lean=1;        // D12G: a crouched kick eases the lean (tp_kick_low.inc)
+PSX_RL_COPY(tp_low_lean)
+static PSX_RL double crouch_fire_shown;    // the lean the shoulders were turned back for
+PSX_RL_COPY(crouch_fire_shown)
 // 0x80097a44 (the original aim's look-at) for the chest while firing crouched:
 // the view direction d tilted down by crouch_fire_lean about the look-at's
 // right axis r = (d.z, 0, -d.x); u = d x r points down (y is down).
@@ -327,10 +346,14 @@ static bool crouch_fire_direction(int32_t dir[3]) {
     return true;
 }
 static constexpr unsigned crouch_upper_ids[8]={9,16,10,11,12,13,14,15};
-static double crouch_upper_weight;
-static CrouchQuat crouch_upper_last[8];
-static uint32_t crouch_upper_last_mask;
-static unsigned crouch_upper_writes,crouch_upper_compensated,crouch_upper_aims;
+static PSX_RL double crouch_upper_weight;
+PSX_RL_COPY(crouch_upper_weight)
+static PSX_RL_OBJ CrouchQuat crouch_upper_last[8];
+PSX_RL_COPY(crouch_upper_last)
+static PSX_RL uint32_t crouch_upper_last_mask;
+PSX_RL_COPY(crouch_upper_last_mask)
+static PSX_RL unsigned crouch_upper_writes,crouch_upper_compensated,crouch_upper_aims;
+PSX_RL_COPY(crouch_upper_writes) PSX_RL_COPY(crouch_upper_compensated) PSX_RL_COPY(crouch_upper_aims)
 static CrouchQuat crouch_qmul(const CrouchQuat& a,const CrouchQuat& b) {
     return {a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1], a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
             a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3], a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]};

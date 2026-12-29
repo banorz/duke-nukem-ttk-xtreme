@@ -20,6 +20,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import game_code
+import held_files
+
 SCALE_BUDGET_MS = 2.5
 FALLBACK_SCALE = 2
 DEFAULT_CACHE = Path(__file__).resolve().parents[2] / 'config' / 'gpu-probe.json'
@@ -67,8 +70,8 @@ def load_cache(cache_path):
 def run_probe(exe):
     """{'ms', 'renderer', 'version'} or {'error'}."""
     try:
-        out = subprocess.run([str(exe), '--gpu-probe'], capture_output=True, text=True,
-                             timeout=PROBE_TIMEOUT_S).stdout
+        out = game_code.start_patiently(lambda: subprocess.run([str(exe), '--gpu-probe'], capture_output=True, text=True, timeout=PROBE_TIMEOUT_S),
+                                        'the graphics measurement', game_code.Children.log).stdout
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {'error': type(exc).__name__}
     m = re.search(r'gpu probe: ms=([0-9.]+) renderer="([^"]*)" version="([^"]*)"', out)
@@ -99,8 +102,8 @@ def resolve(exe, cache_path, log=None):
             raise OSError('a failed probe is not cached')
         Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
         tmp = Path(str(cache_path) + '.tmp')
-        tmp.write_text(json.dumps(record, indent=2) + '\n')
-        os.replace(tmp, cache_path)
+        held_files.write(tmp, json.dumps(record, indent=2) + '\n')
+        held_files.replace(tmp, cache_path)
     except OSError:
         pass
     if log:
@@ -108,9 +111,9 @@ def resolve(exe, cache_path, log=None):
     return scale
 
 
-def cached_scale(cache_path=DEFAULT_CACHE):
+def cached_scale(cache_path=None):
     """The last measured AUTO scale, without probing (None when unmeasured)."""
-    cached = load_cache(cache_path)
+    cached = load_cache(cache_path or DEFAULT_CACHE)
     return cached.get('scale') if cached and isinstance(cached.get('scale'), int) else None
 
 
@@ -145,9 +148,9 @@ def resolve_grade(exe, cache_path, log=None):
     return None
 
 
-def cached_grade(exe, cache_path=DEFAULT_CACHE):
+def cached_grade(exe, cache_path=None):
     """The grade of the last matching measurement, without probing (None if none)."""
-    cached = load_cache(cache_path)
+    cached = load_cache(cache_path or DEFAULT_CACHE)
     if cached and cached.get('fingerprint') == fingerprint(exe) and isinstance(cached.get('ms'), (int, float)):
         return grade_for(float(cached['ms']))
     return None

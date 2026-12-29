@@ -15,15 +15,20 @@ static bool wall_corner_hang() {
     return psx_mod_read_byte(player+0x22c)==3 && (a==207 || a==208 || a==209 || a==211) &&
         (object_type_flags(psx_mod_read_word(player+0x17c))&0x700u)==0x100u;
 }
-static double wall_climb_w;   // the new climb's pose weight (wall_climb_pose.inc)
+static PSX_RL double wall_climb_w;   // the new climb's pose weight (wall_climb_pose.inc)
+PSX_RL_COPY(wall_climb_w)
 static constexpr double wall_rest_lateral=225,wall_rest_up=250;   // the wall rest 198's hands (about +-204/240, 251 up)
-static int wall_last_direction;
+static PSX_RL int wall_last_direction;
+PSX_RL_COPY(wall_last_direction)
 // D35I2: the climb's phase, in units climbed along the up cycle (positive up),
 // advanced by the distance Duke actually moves (wall_climb_pose.inc).
-static double wall_climb_phase,wall_climb_side_phase;   // side: units moved right along the wall
-static int wall_climb_last_axis;   // 1 vertical, 2 sideways only (the shimmy)
+static PSX_RL double wall_climb_phase,wall_climb_side_phase;   // side: units moved right along the wall
+PSX_RL_COPY(wall_climb_phase) PSX_RL_COPY(wall_climb_side_phase)
+static PSX_RL int wall_climb_last_axis;   // 1 vertical, 2 sideways only (the shimmy)
+PSX_RL_COPY(wall_climb_last_axis)
 static uint64_t wall_climb_moved_frames;
-static uint64_t wall_epoch;
+static PSX_RL uint64_t wall_epoch;
+PSX_RL_COPY(wall_epoch)
 static unsigned wall_moves,wall_blocks;
 // Native queries use world-space hand matrices evaluated before this handler.
 // Translate their query-only copies after a successful axis, so a diagonal's
@@ -82,7 +87,8 @@ static void wall_climb_dispatch(CPUState* cpu,uint32_t ra) {
     }
     if(!wall_climb_state())return;
     const auto& f=input_snapshot(Context::Gameplay);
-    if(f.held[jump] || f.held[crouch] || (psx_mod_read_word(player+0x224)&0x20200241u))return;
+    // A Space still down from the jump that caught the wall never reaches the game (pc_input.cpp).
+    if((f.held[jump] && !(input_last_pad()&32768)) || f.held[crouch] || (psx_mod_read_word(player+0x224)&0x20200241u))return;
     const unsigned upper=psx_mod_read_half(player+0x74);
     if(upper>=278 || (psx_mod_read_word(0x800c2824+4*upper)&8))return;
     WallQueryPose pose;if(!pose.count)return;

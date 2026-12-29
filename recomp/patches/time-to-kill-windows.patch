@@ -90,10 +90,10 @@ index 0000000..89e033a
 +#endif /* _WIN32 || __ANDROID__ */
 +#endif
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
-index 72d701c..b3c6257 100644
+index 0de3bb5..88bc950 100644
 --- a/runtime/include/mod_plugins.h
 +++ b/runtime/include/mod_plugins.h
-@@ -448,6 +448,9 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
+@@ -458,6 +458,9 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
   * its palette (the CLUT) from the second bank, so a title can recolor a
   * retail texture with its own palette. Ignored with PSX_MOD_HOST_BANK. */
  #define PSX_MOD_HOST_CLUT_BANK 16u
@@ -103,7 +103,7 @@ index 72d701c..b3c6257 100644
  int psx_mod_gpu_host_vertex_mode(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage, uint32_t mode);
  /* Time to Kill D41A (dynamic lighting): the world-space position of a host
   * vertex just described with one of the calls above (same addr and word),
-@@ -506,6 +509,16 @@ void psx_mod_gpu_set_shadows(const PSXModShadow *s, int n);
+@@ -516,6 +519,16 @@ void psx_mod_gpu_set_shadows(const PSXModShadow *s, int n);
   * shape of the occluding triangles, anti-aliased), 0 simple (one texel),
   * 2 reference (developer: the exact test at every pixel). */
  void psx_mod_gpu_set_shadow_edges(int smooth);
@@ -121,10 +121,10 @@ index 72d701c..b3c6257 100644
   * renderers draw each textured batch with the cheapest program that gives its
   * pixels: the lean one where nothing lights it, the bake alone (its chart
 diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
-index 5f334f5..d2ca1d7 100644
+index d4859d6..067cd79 100644
 --- a/runtime/runtime.cmake
 +++ b/runtime/runtime.cmake
-@@ -1019,12 +1019,26 @@ function(psxrecomp_add_runtime_target target)
+@@ -1050,12 +1050,26 @@ function(psxrecomp_add_runtime_target target)
          set(mode_source ${PSXRECOMP_ROOT}/runtime/src/stub_interpreter.c)
      endif()
  
@@ -151,7 +151,7 @@ index 5f334f5..d2ca1d7 100644
      target_link_libraries(${target} PRIVATE chdr-static)
      # audio_trace.c uses C11 atomics. Make the runtime's actual language
      # requirement explicit instead of relying on a parent project's global
-@@ -1616,6 +1630,53 @@ function(psxrecomp_add_runtime_target target)
+@@ -1654,6 +1668,53 @@ function(psxrecomp_add_runtime_target target)
          # iphlpapi: GetAdaptersAddresses in the launcher's netplay
          # local-address discovery (MSVC does not link it implicitly).
          target_link_libraries(${target} PRIVATE ws2_32 iphlpapi dbghelp comdlg32 opengl32)
@@ -205,10 +205,10 @@ index 5f334f5..d2ca1d7 100644
          # Newer mingw-w64 maps clock_gettime → clock_gettime64 in libwinpthread.
          # Link it even when netplay code prefers Win32 clocks, so any residual
          # POSIX time refs (third-party / debug tools) resolve under -static.
-@@ -1631,11 +1692,53 @@ function(psxrecomp_add_runtime_target target)
-         # legacy libGL.so / glx.h (Steam Deck), yet never creates that target —
-         # which then fails at generate time. recomp_resolve_gl() picks whatever
-         # the host actually has; see recomp-ui/cmake/recomp_gl.cmake.
+@@ -1674,11 +1735,53 @@ function(psxrecomp_add_runtime_target target)
+             target_sources(${target} PRIVATE "${PSXRECOMP_ROOT}/runtime/src/psx_gl_late.c")
+             target_compile_definitions(${target} PRIVATE PSX_GL_LATE=1)
+         else()
 -        if(NOT COMMAND recomp_resolve_gl
 +        # Android has no desktop OpenGL: OpenGL ES and EGL from the NDK.
 +        if(ANDROID)
@@ -261,7 +261,7 @@ index 5f334f5..d2ca1d7 100644
              recomp_resolve_gl(_psx_gl_target)
              target_link_libraries(${target} PRIVATE ${_psx_gl_target})
          else()
-@@ -1696,6 +1799,13 @@ function(psxrecomp_add_runtime_target target)
+@@ -1740,6 +1843,13 @@ function(psxrecomp_add_runtime_target target)
      # the -I never reaches the compiler, and a sysroot toolchain never had it
      # on the search path to begin with. Verify, then fall back to the inert
      # stub this block already knows how to build.
@@ -429,10 +429,10 @@ index 0000000..55b8aa9
 +typedef int psx_android_port_unused;
 +#endif
 diff --git a/runtime/src/crash_trace.c b/runtime/src/crash_trace.c
-index 0863cb1..4d4fec6 100644
+index 0be528f..233faa1 100644
 --- a/runtime/src/crash_trace.c
 +++ b/runtime/src/crash_trace.c
-@@ -912,7 +912,8 @@ static void psx_atexit_handler(void) {
+@@ -940,7 +940,8 @@ void psx_end_program(int code) {
  }
  
  void psx_crash_trace_install_handlers(void) {
@@ -443,10 +443,10 @@ index 0863cb1..4d4fec6 100644
  #endif
      /* Soft-exit on all hosts (incl. MinGW): MSYS2 kill -TERM must flush PGO. */
 diff --git a/runtime/src/debug_server.c b/runtime/src/debug_server.c
-index cf4df4a..4fa16f9 100644
+index fdef2b6..d9f4ba0 100644
 --- a/runtime/src/debug_server.c
 +++ b/runtime/src/debug_server.c
-@@ -14859,8 +14859,13 @@ void debug_server_record_frame(void)
+@@ -14872,8 +14872,13 @@ void debug_server_record_frame(void)
          s_frame_count++;
          return;
      }
@@ -3267,10 +3267,10 @@ index 0000000..2bac37c
 +    }
 +}
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index 35e6544..16419a4 100644
+index 3851b80..ee715d7 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
-@@ -3591,6 +3591,7 @@ extern void gl_set_host_depth(int mode, const float *z);
+@@ -3637,6 +3637,7 @@ extern void gl_set_host_depth(int mode, const float *z);
  extern void gl_set_host_coverage(float coverage);
  extern void gl_set_host_bank(int second);
  extern void gl_set_host_remap(int on);   /* D08A44 */
@@ -3278,7 +3278,7 @@ index 35e6544..16419a4 100644
  extern void gl_set_host_clut_bank(int on);   /* D08A46 */
  extern void gl_set_host_world(int enabled, const float *w, const float *n);
  extern void gl_set_host_surface(uint32_t surf);   /* D41M */
-@@ -3730,7 +3731,7 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
+@@ -3776,7 +3777,7 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
  /* Time to Kill D08A44: an explicit mode word (mod_plugins.h). */
  int psx_mod_gpu_host_vertex_mode(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage, uint32_t mode) {
      if ((mode & 3u) == 3u) mode &= ~3u;
@@ -3287,7 +3287,7 @@ index 35e6544..16419a4 100644
  }
  int psx_mod_gpu_host_vertex_depth_only(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage) {
      return host_vertex_mode(addr, word, x16, y16, z, u, v, depth_z, coverage, 2);
-@@ -3806,6 +3807,7 @@ static int host_precise_triangle(const int idx[3], const int32_t vx[3], const in
+@@ -3852,6 +3853,7 @@ static int host_precise_triangle(const int idx[3], const int32_t vx[3], const in
      gl_set_host_coverage(fminf(e[0]->coverage, fminf(e[1]->coverage, e[2]->coverage)));
      gl_set_host_bank((e[0]->depth_mode & e[1]->depth_mode & e[2]->depth_mode & 4) != 0);
      gl_set_host_remap((e[0]->depth_mode & e[1]->depth_mode & e[2]->depth_mode & 8) != 0);   /* D08A44 */
@@ -6793,26 +6793,18 @@ index 0000000..78cec08
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 24c0fb1..b9c5cdc 100644
+index 21c96c9..50b9c62 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
-@@ -88,8 +88,15 @@
- #else
- #include <SDL_opengl.h>
+@@ -96,6 +96,7 @@
+ #undef near
+ #undef far
  #endif
 +#include "gl_remote.h"   /* last: OpenGL may be in another process */
  #include <math.h>
  #include <time.h>
-+/* Windows: <windef.h> (through SDL_opengl.h) defines near and far as empty
-+ * macros; this file uses both as ordinary names. */
-+#ifdef _WIN32
-+#undef near
-+#undef far
-+#endif
  #include <stddef.h>
- #include <stdio.h>
- #include <stdlib.h>
-@@ -656,6 +663,15 @@ void gl_set_host_bank(int second) { s_host_bank = second; }
+@@ -736,6 +737,15 @@ void gl_set_host_bank(int second) { s_host_bank = second; }
   * (gpu.c host vertex mode bit 8; TEX_FS v_raw 2). */
  static int s_host_remap = 0;
  void gl_set_host_remap(int on) { s_host_remap = on; }
@@ -6828,7 +6820,7 @@ index 24c0fb1..b9c5cdc 100644
  /* Time to Kill D08A46: this triangle's palette is in the title's second bank,
   * its texels in VRAM (gpu.c host vertex mode bit 16; v_depth +8). */
  static int s_host_clut_bank = 0;
-@@ -2290,7 +2306,7 @@ static const char *TEX_FS =
+@@ -2374,7 +2384,7 @@ static const char *TEX_FS =
      "uniform int u_semimode;  /* PS1 blend mode; drives dual-source factors */\n"
      "uniform ivec4 u_twin;    /* texture window: mask_x, mask_y, off_x, off_y */\n"
      "uniform int u_maskset;   /* GP0(E6h) set-mask: OR bit15 into output */\n"
@@ -6837,7 +6829,7 @@ index 24c0fb1..b9c5cdc 100644
      "uniform float u_shift;\n"
      "int vram_at(int x, int y){\n"
      "  if ((v_depth & 4) != 0) return int(texelFetch(u_foreign, ivec2(x & 1023, y & 511), 0).r);\n"
-@@ -2336,11 +2352,43 @@ static const char *TEX_FS =
+@@ -2420,11 +2430,43 @@ static const char *TEX_FS =
      "   * AND this prim's packet carried full GTE projection provenance, so the\n"
      "   * default is the PS1's affine (noperspective) mapping. */\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -6881,7 +6873,7 @@ index 24c0fb1..b9c5cdc 100644
      "  } else {\n"
      "    /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base\n"
      "     * (cutout + STP authority), the neighbours lie toward the sub-texel\n"
-@@ -2354,6 +2402,10 @@ static const char *TEX_FS =
+@@ -2438,6 +2480,10 @@ static const char *TEX_FS =
      "    float fx = uv.x - float(iu) - 0.5, fy = uv.y - float(iv) - 0.5;\n"
      "    int sx = fx < 0.0 ? -1 : 1, sy = fy < 0.0 ? -1 : 1;\n"
      "    fx = abs(fx); fy = abs(fy);\n"
@@ -6892,7 +6884,7 @@ index 24c0fb1..b9c5cdc 100644
      "    int c00 = fetch_texel(iu, iv);\n"
      "    if (c00 == 0) discard;\n"
      "    int c10 = fetch_texel(iu + sx, iv);\n"
-@@ -2378,7 +2430,15 @@ static const char *TEX_FS =
+@@ -2462,7 +2508,15 @@ static const char *TEX_FS =
      "  }\n"
      "  if (u_semipass == 1 && stp == 1) discard;\n"
      "  if (u_semipass == 2 && stp == 0) discard;\n"
@@ -6909,7 +6901,7 @@ index 24c0fb1..b9c5cdc 100644
      "#if SH_LIGHTS\n"
      "    if (v_lit != 0 && (u_nlights > 0 || u_amb != 1.0 || (u_bk_on != 0 && v_surf != 0u))) {\n"
      "      /* D41D: emitter texels (bright and strongly colored: sign letters,\n"
-@@ -2395,13 +2455,13 @@ static const char *TEX_FS =
+@@ -2479,13 +2533,13 @@ static const char *TEX_FS =
      "      /* D41AC developer view (PSX_EMITTER_VIEW=1): the emitter test's catch,\n"
      "       * magenta on the world, green on models (shading normals), over gray;\n"
      "       * 2: the texel itself, unlit. */\n"
@@ -6925,7 +6917,7 @@ index 24c0fb1..b9c5cdc 100644
      /* Time to Kill D08A44: Duke 3D's night-vision look for a creature (its
       * palette 6 at shade 0): no light or shade, the texel's luminance inverted
       * onto a pale-lime ramp, so dark texels glow brightest. */
-@@ -2468,7 +2528,7 @@ static const char *ZPRE_FS =
+@@ -2552,7 +2606,7 @@ static const char *ZPRE_FS =
      "void main(){\n"
      "  if (v_coverage < 1.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056,0.00583715)))) >= v_coverage) discard;\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -6934,7 +6926,7 @@ index 24c0fb1..b9c5cdc 100644
      "    if (fetch_texel(int(floor(uv.x)), int(floor(uv.y))) == 0) discard;\n"
      "  } else {\n"
      "    uv += vec2(u_shift);\n"
-@@ -4170,6 +4230,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4267,6 +4321,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
      if (clut_bank) depth += 8;
      const int remap = texpage != 0x8000 && s_host_remap;   /* D08A44 */
      if (remap) s_remap_seen = 1;
@@ -6942,7 +6934,7 @@ index 24c0fb1..b9c5cdc 100644
  
      flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
      if (texpage != 0x8000 && !foreign) flush_pack_if_sampling(base_x, base_y, depth & 3, clut_bank ? base_x : clut_x, clut_bank ? base_y : clut_y);  /* flushes batch iff it must pack */
-@@ -4286,7 +4347,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4383,7 +4438,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              vp->tpage[0] = (uint16_t)base_x; vp->tpage[1] = (uint16_t)base_y;
              vp->clut[0] = clut_x;            vp->clut[1] = clut_y;
              for (int k = 0; k < 4; k++) vp->limits[k] = (uint8_t)lim[k];   /* 0..255 */
@@ -6951,7 +6943,7 @@ index 24c0fb1..b9c5cdc 100644
              vp->drs[2] = (uint8_t)(semi >= 0 ? semi + 1 : 0); vp->drs[3] = (uint8_t)((s_hw_valid && !rawtex && !remap) ? 1 + s_hs_noemit : 0);
              vp->wp[0] = s_hw_valid ? s_hw[i*3+0] : 0.0f; vp->wp[1] = s_hw_valid ? s_hw[i*3+1] : 0.0f; vp->wp[2] = s_hw_valid ? s_hw[i*3+2] : 0.0f;
              vp->wn[0] = s_hn_valid ? s_hn[i*3+0] : 0.0f; vp->wn[1] = s_hn_valid ? s_hn[i*3+1] : 0.0f; vp->wn[2] = s_hn_valid ? s_hn[i*3+2] : 0.0f;
-@@ -4519,7 +4580,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
+@@ -4616,7 +4671,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
                                                        native-wide CPU present path + gr_scale() callers
                                                        need the true scale — the FBO-direct present is
                                                        unaffected since it never reads gr_scale()) */
@@ -6960,7 +6952,7 @@ index 24c0fb1..b9c5cdc 100644
  static int  glb_texture_filter(void) { return s_tex_filter; }
  
  static void glb_set_semi_transparency(int e, int m) { s_semi_en = e; s_semi_mode = m & 3; sw_set_semi_transparency(e, m); }
-@@ -4615,7 +4676,7 @@ static void glb_set_draw_offset(int x,int y) {
+@@ -4712,7 +4767,7 @@ static void glb_set_draw_offset(int x,int y) {
   * SW @ 1× for authority, then GPU @ s_scale for present quality. */
  /* The sub-pixel / perspective override describes exactly one triangle; drop it
   * once that triangle has been submitted so a later prim can never inherit it. */
@@ -6969,7 +6961,7 @@ index 24c0fb1..b9c5cdc 100644
  
  static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col) {
      s_lm_untex++; if (s_hw_valid) s_lm_untex_w++;
-@@ -5746,7 +5807,7 @@ static int init_gpu_raster(void) {
+@@ -5836,7 +5891,7 @@ static int init_gpu_raster(void) {
          char nvdef[128], nvdef1[128];
          /* D41AC developer PSX_EMITTER_VIEW=1: tint what the emitter test catches; 2: the raw texel. */
          const char *emv = getenv("PSX_EMITTER_VIEW");
@@ -6978,7 +6970,7 @@ index 24c0fb1..b9c5cdc 100644
          snprintf(nvdef, sizeof nvdef, "#define NV_REMAP 0\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(nvdef1, sizeof nvdef1, "#define NV_REMAP 1\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(def, sizeof def, "#define SH_EXACT %d\n#define SH_SHADOWS %d\n#define SH_LIGHTS %d\n#define SH_REF %d\n#define SH_CLV %d\n%s", lv < 1, lv < 2, lv < 3, rf && rf[0] == '1',
-@@ -6893,6 +6954,11 @@ static void gl_perf_init(void) {
+@@ -6984,6 +7039,11 @@ static void gl_perf_init(void) {
      {
          const char *enabled = getenv("PSX_GL_PERF");
          if (enabled && enabled[0] == '0') return;
@@ -6990,7 +6982,7 @@ index 24c0fb1..b9c5cdc 100644
      }
      if (!p_glGenQueries || !p_glBeginQuery || !p_glEndQuery || !p_glGetQueryObjectui64v) return;
      p_glGenQueries(GLPERF_NBUF, s_pf_scene_q);
-@@ -8295,7 +8361,8 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
+@@ -8386,7 +8446,8 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
  /* Copy a displayed-frame rect (native coords) of the current present path into
   * an rp texture. y is the top of the band to copy. */
  static int rp_copy_band_body(int slot, int y);
@@ -7000,7 +6992,7 @@ index 24c0fb1..b9c5cdc 100644
  static int dev_skip_bits(void) { static int v = -1; if (v < 0) { const char *e = getenv("PSX_GL_DEV_SKIP"); v = e ? atoi(e) : 0; } return v; }
  /* D23V (Time to Kill): a redraw's wide band straight into the cache image:
   * the two margins from the wide surface and the center from the canonical
-@@ -9683,7 +9750,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
+@@ -9791,7 +9852,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
          gs_use_prog(s_ml_prog);
          p_glUniform1i(s_ml_uAtlas, 0);
          p_glUniform1f(s_ml_uShift, 0.5f / (float)S - 1.0f / 64.0f);
@@ -7009,7 +7001,7 @@ index 24c0fb1..b9c5cdc 100644
          gs_bind_vao(s_ml_vao);
          p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_ml_vbo);
          p_glBufferData(PSXGL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * 3 * 12 * sizeof(float)), verts, PSXGL_STREAM_DRAW);
-@@ -10312,6 +10379,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
+@@ -10420,6 +10481,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
      s_mv_draws++;
  }
  
@@ -7018,7 +7010,7 @@ index 24c0fb1..b9c5cdc 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10319,6 +10388,7 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10490,7 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
@@ -7026,7 +7018,7 @@ index 24c0fb1..b9c5cdc 100644
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10434,6 +10504,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10606,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);
@@ -7872,10 +7864,10 @@ index b8b8c75..b2f69d1 100644
  
  /* Parse one "Ctrl+Alt+PageUp" token into key+mods. */
 diff --git a/runtime/src/host_profiler.c b/runtime/src/host_profiler.c
-index d22414a..f1f5e3a 100644
+index 79b43aa..6f7be87 100644
 --- a/runtime/src/host_profiler.c
 +++ b/runtime/src/host_profiler.c
-@@ -101,6 +101,10 @@ static void on_unwind_fault(int sig) {
+@@ -105,6 +105,10 @@ static void on_unwind_fault(int sig) {
      signal(sig, SIG_DFL);
      raise(sig);
  }
@@ -7887,10 +7879,10 @@ index d22414a..f1f5e3a 100644
      if (!guard) return backtrace(bt, max);
      struct sigaction sa, old_segv, old_bus;
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 95b497a..825a24d 100644
+index 4aaeb67..b05925e 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
-@@ -2785,6 +2785,15 @@ extern "C" int psx_mod_request_vsync(int mode) {
+@@ -2807,6 +2807,15 @@ extern "C" int psx_mod_request_vsync(int mode) {
      return 1;
  }
  
@@ -7906,49 +7898,17 @@ index 95b497a..825a24d 100644
  extern "C" int psx_mod_request_fullscreen_mode(int mode) {
      if (mode < 0 || mode > 2) return 0;
      s_mod_fullscreen_request.store(mode);
-@@ -2801,7 +2810,33 @@ extern "C" int psx_mod_request_display_aspect(uint32_t numerator, uint32_t denom
+@@ -2823,6 +2832,9 @@ extern "C" int psx_mod_request_display_aspect(uint32_t numerator, uint32_t denom
  }
  
  static void apply_mod_replay_request();
 +#ifdef _WIN32
-+extern "C" void psx_w32_fullscreen_clone_guard(int borderless);   /* render_worker.c */
-+#ifdef _WIN32
-+extern "C" int glr_enabled(void);                                 /* gl_remote.c */
++extern "C" int glr_enabled(void);   /* gl_remote.c */
 +#endif
-+#endif
-+/* After the window is created or enters fullscreen, and every frame. */
-+static void psx_w32_fullscreen_guard(SDL_Window* window, bool settle) {
-+#ifdef _WIN32
-+    if (!window) return;
-+#if defined(PSX_SDL3)
-+    if (settle) SDL_SyncWindow(window);
-+#else
-+    (void)settle;
-+#endif
-+    if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) return;
-+    int kind = g_fullscreen ? g_fullscreen : s_fullscreen_target;
-+#if defined(PSX_SDL3)
-+    kind = SDL_GetWindowFullscreenMode(window) ? 2 : 1;
-+#endif
-+    psx_w32_fullscreen_clone_guard(kind == 1);
-+#else
-+    (void)window; (void)settle;
-+#endif
-+}
  static void apply_mod_display_requests() {
-+    psx_w32_fullscreen_guard(sdl_window, false);
      const int vsync = s_mod_vsync_request.exchange(-2);
      if (vsync >= -1) {
-         if (g_present_replay_fn) s_mod_replay_saved_vsync = vsync;
-@@ -2820,6 +2855,7 @@ static void apply_mod_display_requests() {
-             psx_apply_fullscreen_display_mode(sdl_window, mode);
-         }
-         SDL_SetWindowFullscreen(sdl_window, psx_fullscreen_flag_for_mode(mode));
-+        psx_w32_fullscreen_guard(sdl_window, true);
-     }
-     const uint32_t aspect = s_mod_aspect_request.exchange(0);
-     if (aspect) {
-@@ -3306,10 +3342,18 @@ static std::filesystem::path find_upward(std::filesystem::path start,
+@@ -3328,6 +3340,10 @@ static std::filesystem::path find_upward(std::filesystem::path start,
  // authoritative source (independent of argv[0], which can be relative/bare and
  // would otherwise get resolved against cwd by fs::absolute). $APPIMAGE and
  // argv[0] are non-Windows / fallback sources only.
@@ -7959,6 +7919,9 @@ index 95b497a..825a24d 100644
  static std::filesystem::path exe_dir_from_argv(const char* argv0) {
      namespace fs = std::filesystem;
      std::error_code ec;
+@@ -3335,6 +3351,10 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
+     // writable folder instead (psx_home.h).
+     if (const char* home = psx_home_dir()) return fs::path(home);
      fs::path exe_dir;
 +#ifdef __ANDROID__
 +    // The app's files folder plays the executable's directory (android_port.c).
@@ -7967,7 +7930,7 @@ index 95b497a..825a24d 100644
  #ifdef _WIN32
      // Authoritative: the real image path, regardless of how we were invoked.
      {
-@@ -5631,6 +5675,21 @@ static void open_player(PlayerInput& p, int self_slot) {
+@@ -5688,6 +5708,21 @@ static void open_player(PlayerInput& p, int self_slot) {
          /* Skip a device already opened by another player. */
          SDL_JoystickID inst = SDL_JoystickGetDeviceInstanceID(i);
          if (device_claimed_by_other(self_slot, inst)) continue;
@@ -7989,7 +7952,7 @@ index 95b497a..825a24d 100644
          if (p.guid[0] && std::strcmp(buf, p.guid) == 0) { chosen = i; break; }
          if (fallback < 0) fallback = i;
      }
-@@ -5806,6 +5865,18 @@ static void refresh_sio_port_routes(void) {
+@@ -5863,6 +5898,18 @@ static void refresh_sio_port_routes(void) {
   * psx_netplay (session slots stay plugged); only refresh host SDL handles. */
  static void refresh_player_devices(void) {
      const int netplay = psx_netplay_active();
@@ -8008,33 +7971,17 @@ index 95b497a..825a24d 100644
      for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
          PlayerInput& p = g_players[s];
          if (p.kind != 2) close_player(p);           /* keyboard/none: no handle */
-@@ -7550,6 +7621,7 @@ static int runtime_ui_set_value(void*, const RecompRuntimeUiItem *item,
-             if (value) psx_apply_fullscreen_display_mode(sdl_window, value);
-             SDL_SetWindowFullscreen(sdl_window,
-                                     psx_fullscreen_flag_for_mode(value));
-+            psx_w32_fullscreen_guard(sdl_window, true);
-         }
-     } else if (std::strcmp(item->key,
-                            RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE) == 0) {
-@@ -9150,6 +9222,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
-                         target = psx_fullscreen_flag_for_mode(kind);
-                         psx_apply_fullscreen_display_mode(sdl_window, kind);
-                         SDL_SetWindowFullscreen(sdl_window, target);
-+                        psx_w32_fullscreen_guard(sdl_window, true);
-                         host_osd_push("Fullscreen", 1500);
-                     }
-                 }
-@@ -13021,6 +13094,9 @@ int main(int argc, char** argv) {
-     /* D23W: `--gpu-probe` measures GPU throughput for AUTO internal resolution
-      * and exits before anything of the game starts (gpu_probe.c). */
+@@ -13107,6 +13154,9 @@ int main(int argc, char** argv) {
+     SDL_SetHint(SDL_HINT_APP_ID, PSX_APP_ID);
+ #endif
      if (argc > 1 && std::strcmp(argv[1], "--gpu-probe") == 0) return psx_gpu_probe_main();
 +#ifdef __ANDROID__
 +    psx_android_boot();
 +#endif
- #ifdef __linux__
-     /* Developer PSX_ALLOW_PTRACE=1: let a stack sampler (eu-stack, gdb -p) that
-      * is not this process's parent attach under Yama ptrace_scope 1. */
-@@ -14044,6 +14120,10 @@ int main(int argc, char** argv) {
+ #ifdef PSX_GL_LATE
+     if (argc > 1 && std::strcmp(argv[1], "--check-opengl") == 0) return psx_gl_library_present() ? 0 : 1;
+ #endif
+@@ -14162,6 +14212,10 @@ int main(int argc, char** argv) {
       * PSX_FRAME_INTERPOLATION=0/1; PSX_FRAME_INTERPOLATION_FPS=0|90+. */
      if (const char *e = std::getenv("PSX_LOW_LATENCY_INPUT")) g_low_latency_input = atoi(e) ? 1 : 0;
      if (const char *e = std::getenv("PSX_VSYNC"))             g_video_vsync       = atoi(e);
@@ -8045,7 +7992,7 @@ index 95b497a..825a24d 100644
      if (const char *e = std::getenv("PSX_SMOOTH_60FPS"))
          psx_smooth_60fps_set(atoi(e) ? 1 : 0);
      if (const char *e = std::getenv("PSX_FRAME_INTERPOLATION"))
-@@ -15735,7 +15815,12 @@ session_reboot:
+@@ -15866,7 +15920,12 @@ session_reboot:
  #endif
      if (g_video_renderer == 1) {
          configure_core_gl_context_attributes();
@@ -8058,19 +8005,11 @@ index 95b497a..825a24d 100644
      }
      if (g_video_renderer == 2) win_flags |= SDL_WINDOW_VULKAN;
      /* Fullscreen on launch (launcher's tri-state Fullscreen control): 1 =
-@@ -15763,6 +15848,7 @@ session_reboot:
-     ttk::input_init(sdl_window);
-     psx_apply_window_icon(sdl_window, argv[0]);
-     if (g_fullscreen) psx_apply_fullscreen_display_mode(sdl_window, g_fullscreen);
-+    psx_w32_fullscreen_guard(sdl_window, true);
- 
-     /* Maximise instead of computing the frame size ourselves.
-      *
 diff --git a/runtime/src/memory.c b/runtime/src/memory.c
-index 808bbbd..9004ca5 100644
+index 9c88a38..fd34445 100644
 --- a/runtime/src/memory.c
 +++ b/runtime/src/memory.c
-@@ -312,6 +312,10 @@ static int trk_wp(int r, int on) {
+@@ -344,6 +344,10 @@ static int trk_wp(int r, int on) {
  static int trk_init(void) {
      if (s_trk_state) return s_trk_state > 0;
      s_trk_state = -1;
@@ -8081,15 +8020,7 @@ index 808bbbd..9004ca5 100644
      s_trk_uffd = (int)syscall(__NR_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
      if (s_trk_uffd < 0) { fprintf(stderr, "[rw restore] userfaultfd unavailable; whole loads\n"); return 0; }
      struct uffdio_api api;
-@@ -444,6 +448,7 @@ void render_replay_image_untrack(void) {
- static int trk_ram_page_marked(uint32_t page) { (void)page; return 1; }
- int render_replay_image_load_tracked(const uint8_t *src, int same, int arm) { (void)same; (void)arm; render_replay_image_load(src); return 0; }
- void render_replay_image_untrack(void) {}
-+uint64_t g_trk_faults = 0, g_trk_pages_copied = 0;   /* read by render_worker.c */
- #endif
- 
- /* D23Y10 (developer, PSX_PUBLISH_TRACK=1, render_worker.c): publishing a
-@@ -472,6 +477,9 @@ uint64_t g_pub_saves = 0, g_pub_whole = 0, g_pub_pages = 0, g_pub_written = 0;
+@@ -504,6 +508,9 @@ static uint8_t s_pub_valid[PUB_SLOTS];
  static int pub_init(void) {
      if (s_pub_state) return s_pub_state > 0;
      s_pub_state = -1;
@@ -8099,63 +8030,6 @@ index 808bbbd..9004ca5 100644
      s_pub_uffd = (int)syscall(__NR_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
      if (s_pub_uffd < 0) { fprintf(stderr, "[publish track] userfaultfd unavailable; whole saves\n"); return 0; }
      struct uffdio_api api;
-@@ -586,6 +594,7 @@ int render_replay_image_save_tracked(uint8_t *dst, int slot) {
- }
- #else
- int render_replay_image_save_tracked(uint8_t *dst, int slot) { (void)slot; render_replay_image_save(dst); return 0; }
-+uint64_t g_pub_whole = 0, g_pub_pages = 0, g_pub_written = 0;   /* read by render_worker.c */
- #endif
- 
- 
-diff --git a/runtime/src/mod_runtime.cpp b/runtime/src/mod_runtime.cpp
-index 593d404..337239b 100644
---- a/runtime/src/mod_runtime.cpp
-+++ b/runtime/src/mod_runtime.cpp
-@@ -1438,28 +1438,39 @@ extern "C" void psx_mod_write_code_word(uint32_t address, uint32_t value) {
-     dirty_ram_mark_executable_range(address & 0x1FFFFFFFu, 4u);
- }
- 
-+/* Developer PSX_MOD_ALLOC_LOG=1: every allocation of mod memory made while
-+ * redraw workers exist, with its caller. Each one restarts the workers
-+ * (render_worker.c maintain): a title should make them at registration. */
-+extern "C" int psx_mod_replay_workers_active(void);
-+static uint32_t alloc_logged(const char *kind, uint32_t size, uint32_t address, void *caller) {
-+    static int on = -1;
-+    if (on < 0) { const char *e = std::getenv("PSX_MOD_ALLOC_LOG"); on = e && e[0] == '1'; }
-+    if (on && psx_mod_replay_workers_active())
-+        std::fprintf(stderr, "[mod alloc] late %s size=%u address=0x%08x caller=%p\n", kind, size, address, caller);
-+    return address;
-+}
- extern "C" uint32_t psx_mod_alloc_guest_memory(uint32_t size,
-                                                 uint32_t alignment) {
--    return psx_mod_memory_alloc(size, alignment);
-+    return alloc_logged("guest", size, psx_mod_memory_alloc(size, alignment), __builtin_return_address(0));
- }
- 
- extern "C" uint32_t psx_mod_alloc_guest_memory_pinned(uint32_t size,
-                                                        uint32_t alignment) {
--    return psx_mod_memory_alloc_pinned(size, alignment);
-+    return alloc_logged("pinned", size, psx_mod_memory_alloc_pinned(size, alignment), __builtin_return_address(0));
- }
- extern "C" uint32_t psx_mod_guest_memory_pinned_bytes(void) { return psx_mod_memory_pinned_bytes(); }
--extern "C" uint32_t psx_mod_alloc_guest_memory_high(uint32_t size, uint32_t alignment) { return psx_mod_memory_alloc_high(size, alignment); }
-+extern "C" uint32_t psx_mod_alloc_guest_memory_high(uint32_t size, uint32_t alignment) { return alloc_logged("high", size, psx_mod_memory_alloc_high(size, alignment), __builtin_return_address(0)); }
- extern "C" uint32_t psx_mod_guest_memory_high_bytes(void) { return psx_mod_memory_high_bytes(); }
- extern "C" uint32_t psx_mod_guest_memory_bump_bytes(void) { return psx_mod_memory_bump_bytes(); }
- 
- extern "C" uint32_t psx_mod_alloc_gpu_dma_memory(uint32_t size,
-                                                   uint32_t alignment) {
--    return psx_mod_gpu_dma_memory_alloc(size, alignment);
-+    return alloc_logged("dma", size, psx_mod_gpu_dma_memory_alloc(size, alignment), __builtin_return_address(0));
- }
- 
- extern "C" uint32_t psx_mod_alloc_gpu_dma_extra_memory(uint32_t size,
-                                                         uint32_t alignment) {
--    return psx_mod_gpu_dma_extra_memory_alloc(size, alignment);
-+    return alloc_logged("dma-extra", size, psx_mod_gpu_dma_extra_memory_alloc(size, alignment), __builtin_return_address(0));
- }
- 
- extern "C" int32_t psx_mod_widescreen_x_margin(void) {
 diff --git a/runtime/src/psx_fiber.c b/runtime/src/psx_fiber.c
 index a379eca..450ca05 100644
 --- a/runtime/src/psx_fiber.c
@@ -8267,10 +8141,10 @@ index a379eca..450ca05 100644
  
  #ifndef _XOPEN_SOURCE
 diff --git a/runtime/src/render_copy/rc2_names.h b/runtime/src/render_copy/rc2_names.h
-index b002ef9..588f1fb 100644
+index 3462efa..d3de040 100644
 --- a/runtime/src/render_copy/rc2_names.h
 +++ b/runtime/src/render_copy/rc2_names.h
-@@ -149,6 +149,7 @@
+@@ -151,6 +151,7 @@
  #define gl_set_host_coverage rc2_gl_set_host_coverage
  #define gl_set_host_depth rc2_gl_set_host_depth
  #define gl_set_host_remap rc2_gl_set_host_remap
@@ -8279,10 +8153,10 @@ index b002ef9..588f1fb 100644
  #define gl_set_host_world rc2_gl_set_host_world
  #define gl_set_lamp_levels rc2_gl_set_lamp_levels
 diff --git a/runtime/src/render_copy/rc_names.h b/runtime/src/render_copy/rc_names.h
-index 44d27a3..d9fe87f 100644
+index 3e68b7d..1c540f7 100644
 --- a/runtime/src/render_copy/rc_names.h
 +++ b/runtime/src/render_copy/rc_names.h
-@@ -149,6 +149,7 @@
+@@ -151,6 +151,7 @@
  #define gl_set_host_coverage rc_gl_set_host_coverage
  #define gl_set_host_depth rc_gl_set_host_depth
  #define gl_set_host_remap rc_gl_set_host_remap
@@ -8291,10 +8165,10 @@ index 44d27a3..d9fe87f 100644
  #define gl_set_host_world rc_gl_set_host_world
  #define gl_set_lamp_levels rc_gl_set_lamp_levels
 diff --git a/runtime/src/render_thread.c b/runtime/src/render_thread.c
-index 09a158c..9884399 100644
+index 5e3df6b..4a088f8 100644
 --- a/runtime/src/render_thread.c
 +++ b/runtime/src/render_thread.c
-@@ -17,6 +17,7 @@
+@@ -20,6 +20,7 @@
  #else
  #include <SDL_opengl.h>
  #endif
@@ -8302,18 +8176,7 @@ index 09a158c..9884399 100644
  #if defined(__linux__)
  #include <sched.h>
  #endif
-@@ -148,6 +149,10 @@ int psx_placement_active(void) {
-             CPU_COUNT(&s_place_emu), CPU_COUNT(&s_place_side));
-     return 1;
- }
-+#ifdef __ANDROID__
-+/* No pthread_setaffinity_np: pid 0 is the calling thread. */
-+#define pthread_setaffinity_np(thread, size, set) sched_setaffinity(0, size, set)
-+#endif
- void psx_placement_pin_emulation(void) {
-     if (psx_placement_active()) (void)pthread_setaffinity_np(pthread_self(), sizeof s_place_emu, &s_place_emu);
- }
-@@ -559,8 +564,12 @@ static void start(void) {
+@@ -600,8 +601,12 @@ static void start(void) {
      }
      for (int k = 0; k < s_threads; k++) {
          RtThread *t = &s_th[k];
@@ -8326,398 +8189,14 @@ index 09a158c..9884399 100644
          if (t->hidden) {
              SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
              SDL_GL_MakeCurrent(main_win, main_ctx);   /* share with the emulation context */
-diff --git a/runtime/src/render_worker.c b/runtime/src/render_worker.c
-index 51629ac..cf2e6d9 100644
---- a/runtime/src/render_worker.c
-+++ b/runtime/src/render_worker.c
-@@ -44,6 +44,171 @@ uint32_t g_psx_rw_clock_last = 0, g_psx_rw_clock_repeat = 0;
- #if defined(__linux__)
- #include <sys/prctl.h>
- #endif
-+#elif defined(_WIN32)
-+/* Windows: the same worker code over a clone of this process.
-+ * RtlCloneUserProcess (ntdll) copies the address space copy-on-write and
-+ * returns in both processes, as fork does. The clone is not registered with
-+ * the Windows subsystem, which a worker does not need: it computes, reads and
-+ * writes shared memory, and writes to the inherited log. The few POSIX calls
-+ * the worker code makes are defined below. */
-+#define RW_POSIX 1
-+#define RW_WIN32 1
-+#include <errno.h>
-+#include <signal.h>
-+#include <stdatomic.h>
-+#include <sys/types.h>
-+#include <time.h>
-+#include <unistd.h>
-+#define WIN32_LEAN_AND_MEAN
-+#include <windows.h>
-+#undef near
-+#undef far
-+
-+#define SIGKILL 9
-+#define WNOHANG 1
-+#define MAP_FAILED ((void *)-1)
-+#define RW_W32_CHILDREN 128
-+#define RW_W32_CLONE_INHERIT_HANDLES 2u
-+#define RW_W32_STATUS_PROCESS_CLONED 0x129L
-+
-+typedef LONG (NTAPI *RwCloneFn)(ULONG flags, void *process_sd, void *thread_sd, HANDLE debug_port, void *info);
-+typedef LONG (NTAPI *RwDelayFn)(BOOLEAN alertable, LARGE_INTEGER *interval);
-+typedef LONG (NTAPI *RwTimerResFn)(ULONG wanted, BOOLEAN set, ULONG *current);
-+
-+static struct { pid_t pid; HANDLE process; } s_w32_child[RW_W32_CHILDREN];
-+static HANDLE s_w32_parent = NULL;   /* this process, for the workers to watch */
-+static int s_w32_is_child = 0;
-+static DWORD s_w32_parent_pid = 0;
-+static RwDelayFn s_w32_delay = NULL;
-+
-+static FARPROC rw_ntdll(const char *name) {
-+    HMODULE n = GetModuleHandleA("ntdll.dll");
-+    return n ? GetProcAddress(n, name) : NULL;
-+}
-+static pid_t rw_fork(void) {
-+    static RwCloneFn clone = NULL;
-+    static int looked = 0;
-+    if (!looked) {
-+        looked = 1;
-+        clone = (RwCloneFn)(void *)rw_ntdll("RtlCloneUserProcess");
-+        s_w32_delay = (RwDelayFn)(void *)rw_ntdll("NtDelayExecution");
-+        s_w32_parent_pid = GetCurrentProcessId();
-+    }
-+    if (!clone) return -1;
-+    int at = -1;
-+    for (int i = 0; i < RW_W32_CHILDREN; i++) if (!s_w32_child[i].process) { at = i; break; }
-+    if (at < 0) return -1;
-+    /* RTL_USER_PROCESS_INFORMATION: Length, Process, Thread, then the client
-+     * id and the image information, which are not read here. */
-+    union { struct { ULONG length; HANDLE process, thread; } head; uint8_t raw[512]; } info;
-+    memset(&info, 0, sizeof info);
-+    const LONG status = clone(RW_W32_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
-+    if (status == RW_W32_STATUS_PROCESS_CLONED) {
-+        s_w32_is_child = 1;
-+        s_w32_parent = OpenProcess(SYNCHRONIZE, FALSE, s_w32_parent_pid);
-+        return 0;
-+    }
-+    if (status != 0) return -1;
-+    CloseHandle(info.head.thread);
-+    s_w32_child[at].process = info.head.process;
-+    s_w32_child[at].pid = (pid_t)GetProcessId(info.head.process);
-+    if (s_w32_child[at].pid <= 0) s_w32_child[at].pid = (pid_t)(0x40000000 + at);
-+    return s_w32_child[at].pid;
-+}
-+static int rw_child_slot(pid_t pid) {
-+    for (int i = 0; i < RW_W32_CHILDREN; i++)
-+        if (s_w32_child[i].process && s_w32_child[i].pid == pid) return i;
-+    return -1;
-+}
-+static int kill(pid_t pid, int sig) {
-+    (void)sig;
-+    const int i = rw_child_slot(pid);
-+    if (i < 0) { errno = ESRCH; return -1; }
-+    return TerminateProcess(s_w32_child[i].process, 9) ? 0 : -1;
-+}
-+static pid_t waitpid(pid_t pid, int *status, int flags) {
-+    const int i = rw_child_slot(pid);
-+    if (i < 0) { errno = ECHILD; return -1; }
-+    if (WaitForSingleObject(s_w32_child[i].process, (flags & WNOHANG) ? 0 : INFINITE) != WAIT_OBJECT_0) return 0;
-+    CloseHandle(s_w32_child[i].process);
-+    s_w32_child[i].process = NULL;
-+    if (status) *status = 0;
-+    return pid;
-+}
-+/* A worker leaves when this process has gone (PR_SET_PDEATHSIG elsewhere). */
-+static int rw_parent_gone(void) {
-+    return s_w32_is_child && s_w32_parent && WaitForSingleObject(s_w32_parent, 0) == WAIT_OBJECT_0;
-+}
-+static void __attribute__((noreturn)) rw_exit(int code) {
-+    TerminateProcess(GetCurrentProcess(), (UINT)code);
-+    for (;;) {}
-+}
-+/* A worker's idle wait is a quarter of a millisecond; the default timer of a
-+ * new process would make it 15 ms. */
-+static void rw_child_init(void) {
-+    RwTimerResFn res = (RwTimerResFn)(void *)rw_ntdll("NtSetTimerResolution");
-+    ULONG now = 0;
-+    if (res) (void)res(5000u, TRUE, &now);
-+}
-+static int rw_nanosleep(const struct timespec *ts) {
-+    LARGE_INTEGER t;
-+    t.QuadPart = -(LONGLONG)((ts->tv_sec * 1000000000ll + ts->tv_nsec) / 100);
-+    if (s_w32_delay) (void)s_w32_delay(FALSE, &t); else Sleep(1);
-+    return 0;
-+}
-+/* Shared anonymous memory: a page-file section. Its view is inherited shared
-+ * by a clone (MapViewOfFile maps with ViewShare). */
-+static void *rw_map_shared(size_t bytes) {
-+    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
-+                                  (DWORD)((uint64_t)bytes >> 32), (DWORD)bytes, NULL);
-+    if (!h) return MAP_FAILED;
-+    void *m = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-+    CloseHandle(h);
-+    return m ? m : MAP_FAILED;
-+}
-+/* A clone of a process whose OpenGL window covers its monitor exactly takes
-+ * about 230 ms instead of 5 (measured on an AMD driver, 2026-12-28): for such
-+ * a window the driver presents through a Direct3D 12 swap chain, and the
-+ * clone then copies write-combined driver memory page by page in the kernel,
-+ * with the emulation thread stopped. A window one row taller than the monitor
-+ * (the extra row is off screen) keeps the driver on its windowed path. The
-+ * driver does not go back once it has presented one frame the other way, so
-+ * main.cpp calls this right after it creates the window or enters borderless
-+ * fullscreen, and again every frame. PSX_W32_FULLSCREEN_GUARD=0 turns it off. */
-+static BOOL CALLBACK rw_own_window(HWND h, LPARAM out) {
-+    DWORD pid = 0;
-+    GetWindowThreadProcessId(h, &pid);
-+    if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return TRUE;
-+    *(HWND *)out = h;
-+    return FALSE;
-+}
-+int glr_enabled(void);   /* gl_remote.c */
-+void psx_w32_fullscreen_clone_guard(int borderless) {
-+    static int on = -1;
-+    static HWND h = NULL;
-+    if (on < 0) { const char *e = getenv("PSX_W32_FULLSCREEN_GUARD"); on = !(e && e[0] == '0'); }
-+    if (!on || !borderless || glr_enabled()) return;   /* nothing to guard when OpenGL is in another process */
-+    if (!h || !IsWindow(h)) { h = NULL; EnumWindows(rw_own_window, (LPARAM)&h); }
-+    if (!h) return;
-+    RECT r;
-+    MONITORINFO mi;
-+    mi.cbSize = sizeof mi;
-+    if (!GetWindowRect(h, &r) || !GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
-+    if (!EqualRect(&r, &mi.rcMonitor)) return;
-+    if (SetWindowPos(h, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top + 1,
-+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
-+        static unsigned said = 0;
-+        ++said;
-+        if (said == 1 || said == 8 || said == 64 || said == 512)
-+            fprintf(stdout, "psxrecomp: borderless window one row taller than the monitor (fast worker clones; %u times)\n", said);
-+    }
-+}
-+#define fork() rw_fork()
-+#define getppid() (rw_parent_gone() ? (pid_t)0 : s_parent)
-+#define _exit(code) rw_exit(code)
-+#define nanosleep(ts, rem) rw_nanosleep(ts)
-+#define mmap(addr, bytes, prot, flags, fd, off) rw_map_shared(bytes)
-+#define setenv(name, value, overwrite) _putenv_s(name, value)
- #endif
- 
- static int s_visual_timing = 0;
-@@ -107,6 +272,9 @@ typedef struct RwShared {
-     int32_t  slot_ws_margin[RW_SLOTS];   /* widescreen reveal at publish time */
-     _Atomic uint32_t slot_ready[RW_SLOTS];
-     _Atomic uint32_t slot_gen[RW_SLOTS];   /* D23N5: publishes into the slot */
-+    /* Windows clone chain (rw_chain_*): the process ids of the workers the
-+     * first worker cloned, and the generation they belong to. */
-+    _Atomic uint32_t chain_pid[8][RW_MAX_WORKERS];   /* by generation & 7 */
- } RwShared;
- 
- static RwShared *s_sh = NULL;
-@@ -231,6 +399,9 @@ static void obs_apply(void) {
-  * PROT_NONE; the first access to each is logged ("[fork wipe check]") and the
-  * object is opened again, so the worker carries on. A clean run proves the
-  * objects untouched by workers. */
-+#ifdef RW_WIN32
-+static void obs_check_worker(void) {}   /* developer check: POSIX signals only */
-+#else
- static void obs_check_fault(int sig, siginfo_t *si, void *ctx) {
-     (void)ctx;
-     const uintptr_t a = (uintptr_t)si->si_addr;
-@@ -253,18 +424,26 @@ static void obs_check_worker(void) {
-     sigaction(SIGSEGV, &sa, NULL);
-     for (int i = 0; i < s_obs_n; i++) (void)mprotect((void *)s_obs[i].lo, s_obs[i].hi - s_obs[i].lo, PROT_NONE);
- }
-+#endif
- 
- /* ---- worker side -------------------------------------------------------- */
- /* Time to Kill D23AH: a profile-guided build's training (-fprofile-generate)
-  * writes its counts at exit, which _exit skips: a retiring worker writes
-  * them first so the redraw path is trained too. In every other build
-  * __gcov_dump does not exist (weak, null) and this is _exit(0). */
-+#ifdef RW_WIN32
-+static void __attribute__((noreturn)) worker_exit(void) { _exit(0); }
-+#else
- extern void __gcov_dump(void) __attribute__((weak));
- static void __attribute__((noreturn)) worker_exit(void) {
-     if (__gcov_dump) __gcov_dump();
-     _exit(0);
- }
-+#endif
- static void worker_main(int index) {
-+#ifdef RW_WIN32
-+    rw_child_init();
-+#endif
- #if defined(__linux__)
-     (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
- #endif
-@@ -519,6 +698,89 @@ static void dev_dontfork(void) {
-     fclose(f);
- #endif
- }
-+#ifdef RW_WIN32
-+/* Windows: a clone costs this thread 10 to 40 ms (the kernel copies the page
-+ * tables of about 900 MB of private memory), and a restart of three workers
-+ * three times that: a visible hitch whenever a plugin first allocates mod
-+ * memory in play (the session's first shot, the first use of an effect). With
-+ * the chain the emulation thread clones the first worker only; that worker,
-+ * an exact copy made at the same point, clones the others before it takes its
-+ * first job and publishes their process ids, which maintain() adopts. Until
-+ * then a chained worker is "pending" (s_pids 0, s_chain_pending set): it runs
-+ * jobs like any other and leaves by itself on the next generation. One still
-+ * pending when its generation is retired becomes an orphan: it is killed and
-+ * reaped once its id arrives, and counts as dying until then (the quarantine
-+ * of the job slots depends on that).
-+ * PSX_W32_CLONE_CHAIN=0 turns it off. */
-+static uint8_t  s_chain_pending[RW_MAX_WORKERS];
-+static uint64_t s_chain_since = 0;
-+static int      s_chain_child = 0;      /* set in the first worker: clone the rest */
-+static uint64_t s_chain_adopted = 0, s_chain_late = 0;
-+static struct { uint32_t gen; int index; uint64_t since; } s_chain_orphan[64];
-+static int      s_chain_orphans = 0;
-+static int rw_chain_on(void) {
-+    static int v = -1;
-+    if (v < 0) { const char *e = getenv("PSX_W32_CLONE_CHAIN"); v = !(e && e[0] == '0'); }
-+    return v;
-+}
-+static void worker_main(int index);
-+/* In the first worker: clone workers 1..wanted-1, then return to become worker 0. */
-+static void rw_chain_clone_rest(void) {
-+    const uint32_t epoch = atomic_load(&s_sh->epoch);
-+    for (int i = 1; i < s_wanted; i++) {
-+        if (atomic_load(&s_sh->epoch) != epoch || atomic_load(&s_sh->shutdown)) return;
-+        const pid_t pid = rw_fork();
-+        if (pid == 0) worker_main(i);   /* never returns */
-+        if (pid > 0) atomic_store(&s_sh->chain_pid[epoch & 7u][i], (uint32_t)pid);
-+    }
-+}
-+/* A published id becomes a child of this process: its pid, or 0 when it had
-+ * already gone (or no child slot is free). */
-+static pid_t rw_chain_open(uint32_t pid) {
-+    int at = -1;
-+    for (int k = 0; k < RW_W32_CHILDREN; k++) if (!s_w32_child[k].process) { at = k; break; }
-+    HANDLE h = at < 0 ? NULL : OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-+    if (!h) return 0;
-+    s_w32_child[at].process = h;
-+    s_w32_child[at].pid = (pid_t)pid;
-+    return (pid_t)pid;
-+}
-+/* 1: worker i of the current generation is no longer pending. */
-+static int rw_chain_adopt(int i) {
-+    const uint32_t pid = atomic_load(&s_sh->chain_pid[atomic_load(&s_sh->epoch) & 7u][i]);
-+    if (!pid) return 0;
-+    s_chain_pending[i] = 0;
-+    s_pids[i] = rw_chain_open(pid);   /* 0 (gone): maintain() clones its place again */
-+    if (s_pids[i] > 0) { s_spawns++; s_chain_adopted++; }
-+    return 1;
-+}
-+/* stop_workers, before the generation changes: adopt what has arrived, and
-+ * leave the rest as orphans of this generation. */
-+static void rw_chain_retire(void) {
-+    const uint32_t gen = atomic_load(&s_sh->epoch);
-+    for (int i = 1; i < RW_MAX_WORKERS; i++) {
-+        if (!s_chain_pending[i] || rw_chain_adopt(i)) continue;
-+        s_chain_pending[i] = 0;
-+        if (s_chain_orphans < 64) { s_chain_orphan[s_chain_orphans].gen = gen; s_chain_orphan[s_chain_orphans].index = i; s_chain_orphan[s_chain_orphans++].since = ticks(); }
-+    }
-+}
-+/* Orphans whose id has arrived are killed and join the dying. */
-+static void rw_chain_orphans(void) {
-+    for (int k = 0; k < s_chain_orphans; ) {
-+        const uint32_t pid = atomic_load(&s_sh->chain_pid[s_chain_orphan[k].gen & 7u][s_chain_orphan[k].index]);
-+        const int late = ticks_us(ticks() - s_chain_orphan[k].since) > 400000u;   /* its cloner died first */
-+        if (!pid && !late) { ++k; continue; }
-+        if (pid) {
-+            const pid_t child = rw_chain_open(pid);
-+            if (child > 0) {
-+                kill(child, SIGKILL);
-+                if (s_ndying < RW_MAX_DYING) s_dying[s_ndying++] = child; else (void)waitpid(child, NULL, 0);
-+            }
-+        } else s_chain_late++;
-+        s_chain_orphan[k] = s_chain_orphan[--s_chain_orphans];
-+    }
-+}
-+#endif
- static int spawn(int index) {
-     fflush(stdout);
-     fflush(stderr);
-@@ -531,6 +793,9 @@ static int spawn(int index) {
-         const uint64_t us = ticks_us(ticks() - f0);
-         s_forks++; s_fork_us_total += us; if (us > s_fork_us_max) s_fork_us_max = us;
-     }
-+#ifdef RW_WIN32
-+    if (pid == 0 && s_chain_child) rw_chain_clone_rest();
-+#endif
-     if (pid == 0) worker_main(index);   /* never returns */
-     s_pids[index] = pid;
-     s_spawns++;
-@@ -539,6 +804,9 @@ static int spawn(int index) {
- 
- static void stop_workers(void) {
-     if (!s_sh) return;
-+#ifdef RW_WIN32
-+    rw_chain_retire();
-+#endif
-     const int async = async_reap() && !atomic_load(&s_sh->shutdown);
-     atomic_fetch_add(&s_sh->epoch, 1u);   /* D23AF2: retire the current workers */
-     for (int i = 0; i < s_count; i++) {
-@@ -571,6 +839,9 @@ static void reap_dying(int wait) {
-         if (r == s_dying[k] || (r < 0 && errno == ECHILD)) s_dying[k] = s_dying[--s_ndying];
-         else ++k;
-     }
-+#ifdef RW_WIN32
-+    if (s_chain_orphans) return;   /* not yet killed: they may still write */
-+#endif
-     if (!s_ndying)
-         for (int j = 0; j < RW_JOBS; j++)
-             if (s_quarantine[j]) { s_quarantine[j] = 0; atomic_store(&s_sh->jobs[j].state, RW_FREE); }
-@@ -579,6 +850,20 @@ static void reap_dying(int wait) {
- static void start_workers(void) {
-     s_overlay_loads = overlay_loads_now();
-     s_mod_used = psx_mod_memory_used_bytes();
-+#ifdef RW_WIN32
-+    if (rw_chain_on() && s_wanted > 1) {
-+        for (int i = 0; i < RW_MAX_WORKERS; i++) atomic_store(&s_sh->chain_pid[atomic_load(&s_sh->epoch) & 7u][i], 0u);
-+        s_chain_child = 1;              /* the clone sees it set */
-+        const int ok = spawn(0);
-+        s_chain_child = 0;
-+        if (ok) {
-+            for (int i = 1; i < s_wanted; i++) { s_pids[i] = 0; s_chain_pending[i] = 1; }
-+            s_chain_since = ticks();
-+            s_count = s_wanted;
-+            return;
-+        }
-+    }
-+#endif
-     for (int i = 0; i < s_wanted; i++)
-         if (spawn(i)) s_count = i + 1;
- }
-@@ -627,7 +912,19 @@ static uint64_t s_rt_val_n = 0, s_rt_val_t = 0, s_rt_val_dropped = 0;
- void psx_mod_replay_release(int job);
- static void maintain(void) {
-     int status;
-+#ifdef RW_WIN32
-+    if (s_chain_orphans) { rw_chain_orphans(); if (!s_chain_orphans && !s_ndying) reap_dying(0); }
-+#endif
-     if (s_ndying) reap_dying(0);   /* D23AF2 */
-+#ifdef RW_WIN32
-+    for (int i = 1; i < s_count; i++) {
-+        if (!s_chain_pending[i] || rw_chain_adopt(i)) continue;
-+        if (ticks_us(ticks() - s_chain_since) > 400000u) { s_chain_pending[i] = 0; s_chain_late++; }
-+    }
-+    /* A chained worker that never arrived, or had gone: clone its place here. */
-+    for (int i = 1; i < s_count; i++)
-+        if (!s_chain_pending[i] && s_pids[i] <= 0 && !atomic_load(&s_sh->shutdown)) spawn(i);
-+#endif
-     for (int j = 0; j < RW_JOBS; j++)
-         if (s_rt_release[j] && !psx_rt_job_held(j) && !s_rt_val_hold[j]) psx_mod_replay_release(j);
-     for (int i = 0; i < s_count; i++) {
 diff --git a/runtime/src/shadow_mesh.c b/runtime/src/shadow_mesh.c
-index 8be911f..b419ddb 100644
+index 1ba6e57..6f07284 100644
 --- a/runtime/src/shadow_mesh.c
 +++ b/runtime/src/shadow_mesh.c
-@@ -72,6 +72,17 @@ int g_psx_shadow_edges = 1;
+@@ -69,6 +69,18 @@ int g_psx_shadow_edges = 1;
  int g_psx_light_budget = 0;
- void psx_mod_gpu_set_light_budget(int on) { __atomic_store_n(&g_psx_light_budget, on ? 1 : 0, __ATOMIC_RELAXED); }
- void psx_mod_gpu_set_shadow_edges(int smooth) { __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
+ void psx_mod_gpu_set_light_budget(int on) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_light_budget, on ? 1 : 0, __ATOMIC_RELAXED); }
+ void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
 +/* Picture options a title's menu changes while the game runs, for every
 + * renderer instance of this process: [0] antialiasing, [1] ambient occlusion,
 + * [2] CRT filter. -1: not set, the launch environment decides (PSX_AA,
@@ -8725,6 +8204,7 @@ index 8be911f..b419ddb 100644
 +void gr_set_texture_filter(int bilinear);
 +int g_psx_post[3] = { -1, -1, -1 };
 +void psx_mod_gpu_set_post(int what, int value) {
++    if (psx_rl_worker) return;
 +    if (what == 3) { gr_set_texture_filter(value == 3 ? 3 : value == 2 ? 2 : value ? 1 : 0); return; }
 +    if (what < 0 || what > 2) return;
 +    __atomic_store_n(&g_psx_post[what], value < 0 ? 0 : value > 2 ? 2 : value, __ATOMIC_RELAXED);
@@ -8733,10 +8213,10 @@ index 8be911f..b419ddb 100644
  /* ---- D23O part 2: shadow classes, one table for every renderer instance ----
   * D41F2 classified each (light, receiving triangle) pair as wholly lit, wholly
 diff --git a/runtime/src/spu.c b/runtime/src/spu.c
-index 5c84681..2addd15 100644
+index b649bb7..782aedd 100644
 --- a/runtime/src/spu.c
 +++ b/runtime/src/spu.c
-@@ -126,6 +126,82 @@ static inline void voice_gain_glide(void) {
+@@ -127,6 +127,82 @@ static inline void voice_gain_glide(void) {
      else                       s_voice_gain = (s_voice_gain - target > step) ? s_voice_gain - step : target;
  }
  
@@ -8819,7 +8299,7 @@ index 5c84681..2addd15 100644
  static uint16_t noise_lfsr;   /* self-seeds from 0 via the xor-1 parity term */
  static int32_t  noise_timer;
  
-@@ -1158,6 +1234,7 @@ void spu_render(int16_t* out_stereo, int frames) {
+@@ -1159,6 +1235,7 @@ void spu_render(int16_t* out_stereo, int frames) {
                  mix_r += wet_r;
              }
  
@@ -8827,7 +8307,7 @@ index 5c84681..2addd15 100644
              mix_l = clamp16(mix_l);
              mix_r = clamp16(mix_r);
              mix_l = ((int32_t)mix_l * main_l) >> 15;
-@@ -1269,6 +1346,7 @@ void spu_render(int16_t* out_stereo, int frames) {
+@@ -1270,6 +1347,7 @@ void spu_render(int16_t* out_stereo, int frames) {
                  rev_send_l = (int32_t)(((int64_t)rev_send_l * s_voice_gain) >> 16);
                  rev_send_r = (int32_t)(((int64_t)rev_send_r * s_voice_gain) >> 16);
              }

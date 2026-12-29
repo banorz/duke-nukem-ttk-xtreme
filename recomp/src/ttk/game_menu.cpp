@@ -60,7 +60,9 @@
 // runs underneath (its timer is held, so it never shows its prompts or reads
 // the pad, and its text is hidden); CONFIRM hands it the result its own Cross
 // gives (documentation/179-d20b-statistics-screen.md).
+#include "psx_replay_local.h"
 #include "game_menu.h"
+#include "base_path.h"
 #include "movie_player.h"   // D18F
 #include "menu_latency.h"
 #include "menu_click.h"
@@ -75,6 +77,7 @@
 #include <cmath>
 #include "host_osd.h"
 #include "live_env.h"
+#include "power_saver.h"
 #include "gpu.h"
 #include "cpu_state.h"
 #include "mod_plugins.h"
@@ -83,6 +86,8 @@
 #include "pc_input.h"
 #include "modern_controls.h"
 #include "weapon_aim.h"
+#include "psx_replace_file.h"
+#include "stall_log.h"   // D24W1
 #include "psx_sdl.h"
 #include "savestate.h"
 #include "hud_frame.h"
@@ -90,6 +95,7 @@
 #include "ttk_font.h"
 #include "inventory_hud.h"
 #include "near_clip.h"
+#include "challenge_era.h"
 #include "screen_flash.h"   // D20L: the vista fade
 #include "vista_camera.h"   // D20L
 #include "level_select.h"   // D08G10
@@ -112,7 +118,7 @@
 #include <string>
 #include <vector>
 
-extern "C" int g_psx_call_bail, g_precise_mode, g_ls_mode;
+extern "C" PSX_RL int g_psx_call_bail, g_precise_mode, g_ls_mode;
 extern "C" int gl_renderer_is_software(void); // D17BG
 #ifdef __ANDROID__
 extern "C" void psx_android_set_menu(int showing);
@@ -367,8 +373,9 @@ enum Icon {icon_triangle=4, icon_circle=5, icon_cross=6, icon_square=7, icon_cha
 
 struct Choice {const char* label;const char* env;const char* json;};
 // D19N: Game rows are the original GAME SETTINGS' own values in guest memory
-// (saved on the memory card as before), never in the profile.
-enum class Section {Controls, Presentation, Game, Sound};
+// (saved on the memory card as before), never in the profile. D24W6: Computer
+// rows belong to this computer (run.py keeps them beside the profile).
+enum class Section {Controls, Presentation, Game, Sound, Computer};
 struct Row {
     const char* label; Section section; const char* key; const char* env; bool live; const char* desc;
     std::vector<Choice> choices; int def; // a pick
@@ -488,7 +495,7 @@ std::vector<Screen> make_screens() {
         // font draws ( ) as < >, so ORIGINAL 30 has no brackets.
         {"FRAME RATE",Section::Controls,"frame_rate","DNTTK_FRAME_RATE",true,"NEW PICTURES A SECOND. ORIGINAL: AS ON THE PS1. SAME GAME SPEED",
          {{"AUTO","auto","\"auto\""},{"DISPLAY","display","\"display\""},{"ORIGINAL 30","original","\"original\""},{"30","30","\"30\""},{"60","60","\"60\""},{"120","120","\"120\""},{"144","144","\"144\""},
-          {"165","165","\"165\""},{"180","180","\"180\""},{"240","240","\"240\""},{"UNLIMITED","unlimited","\"unlimited\""}},0},
+          {"165","165","\"165\""},{"180","180","\"180\""},{"240","240","\"240\""},{"UNLIMITED: TEST","unlimited","\"unlimited\""}},0},
         // D23X: the swap interval (psx_mod_request_vsync). D17BH: also for the
         // extra pictures above 60, up to the display's refresh.
         {"VERTICAL SYNC",Section::Controls,"vsync","DNTTK_VSYNC",true,"ON: NO TEARING. OFF: LESS INPUT LAG",
@@ -549,7 +556,7 @@ std::vector<Screen> make_screens() {
         // D19Z14: how Duke moves, one choice over the rows of CUSTOMIZE STYLE
         // (style_rows below; row_desc has each choice's description).
         {"PLAY STYLE",Section::Controls,"play_style","DNTTK_PLAY_STYLE",true,"",
-         {{"MODERN","modern","\"modern\""},{"CLASSIC","classic","\"classic\""},{"CUSTOM","custom","\"custom\""}},0},
+         {{"MODERN","modern","\"modern\""},{"SOURCE","source","\"source\""},{"CLASSIC","classic","\"classic\""},{"CUSTOM","custom","\"custom\""}},0},
         customize_row(),
         view_row("VIEW","view","DNTTK_CAMERA_VIEW","FIRST OR THIRD PERSON. THE FIRST / THIRD PERSON KEY SWITCHES IN GAME"),
         {"CAMERA",Section::Controls,"shoulder","DNTTK_CAMERA_SHOULDER",true,"THIRD PERSON. ABOVE: CROSSHAIR OVER DUKE. CLASSIC: ORIGINAL HEIGHT. THE CAMERA KEY SWITCHES IT",
@@ -650,6 +657,10 @@ std::vector<Screen> make_screens() {
          {{"100","100","100"},{"125","125","125"},{"150","150","150"},{"175","175","175"},{"200","200","200"}},2},
         {"CPU TIMING",Section::Controls,"cpu_timing","DNTTK_CPU_TIMING",false,"FAST USES FAR LESS HOST CPU AT THE SAME GAME SPEED",
          {{"FAST","fast","\"fast\""},{"ACCURATE","accurate","\"accurate\""}},0},
+        // D24W6: the desktop's power saver while the game runs, a choice of the
+        // computer (host-power.json), not of the profile. power_saver.cpp.
+        {"POWER SAVER",Section::Computer,"power_saver","DNTTK_POWER_SAVER",true,"FOR LAPTOPS THAT STUTTER ON A SMALL CHARGER. SAVES POWER",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
         heading("ORIGINAL GAME"),
         {"RED DOT",Section::Controls,"red_dot","DNTTK_RED_DOT",true,"ORIGINAL AIM MARKER. HIDES THE MODERN CROSSHAIR",
          {{"OFF","0","false"},{"ON","1","true"}},0},
@@ -664,11 +675,17 @@ std::vector<Screen> make_screens() {
         {"CONTROL SCHEME",Section::Controls,"scheme","DNTTK_CONTROL_SCHEME",true,
          "LEGACY: ORIGINAL TURNING. ALSO SETS AIM, CROSSHAIR AND JUMP",
          {{"MODERN","modern","\"modern\""},{"LEGACY","legacy","\"legacy\""}},0},
+        // D08AK3: read live (source_move.inc).
+        heading("RUNNING"),
+        {"GROUND",Section::Controls,"ground","DNTTK_GROUND",true,"SOURCE: QUICK, EVEN STARTS AND STOPS. A TAP IS A SMALL STEP",
+         {{"ORIGINAL","original","\"original\""},{"SOURCE","source","\"source\""}},0},
         heading("JUMPING"),
         {"JUMP",Section::Controls,"jump","DNTTK_JUMP",true,"MANUAL: JUMP THE MOMENT YOU PRESS AND STEER IN THE AIR",
          {{"MANUAL","manual","\"manual\""},{"ASSISTED","assisted","\"assisted\""}},0},
         {"STANDING JUMP",Section::Controls,"standing_jump","DNTTK_STANDING_JUMP",true,"QUICK: THE SAME HEIGHT, UP AND DOWN IN HALF THE TIME",
          {{"ORIGINAL","original","\"original\""},{"QUICK","quick","\"quick\""}},0},
+        {"JUMP WEIGHT",Section::Controls,"jump_weight","DNTTK_JUMP_WEIGHT",true,"HEAVY: THE SAME HEIGHT AND REACH, UP AND DOWN SOONER",
+         {{"ORIGINAL","original","\"original\""},{"HEAVY","heavy","\"heavy\""}},0},
         {"AIR PUSH",Section::Controls,"air_push","DNTTK_AIR_PUSH",true,"STRONG: MOVE WHERE YOU PUSH FOR THE WHOLE STANDING JUMP",
          {{"STRONG","strong","\"strong\""},{"ORIGINAL","original","\"original\""}},0},
         {"HIGH LEDGES",Section::Controls,"high_ledges","DNTTK_HIGH_LEDGES",true,"AUTO: THE HIGH JUMP WHEN A LEDGE AHEAD NEEDS IT",
@@ -678,8 +695,8 @@ std::vector<Screen> make_screens() {
         {"WALL BACKFLIP",Section::Controls,"wall_backflip","DNTTK_WALL_BACKFLIP",true,"MODERN: NO BACKWARDS LAUNCH OFF STEEP SLOPES AND OBJECTS",
          {{"MODERN","modern","\"modern\""},{"ORIGINAL","original","\"original\""}},0},
         heading("CLIMBING"),
-        {"GRAB",Section::Controls,"grab","DNTTK_GRAB",true,"AUTO: PUSH TOWARD A LADDER OR LEDGE IN THE AIR TO GRAB IT",
-         {{"HOLD KEY","hold","\"hold\""},{"AUTO","auto","\"auto\""}},0},
+        {"GRAB",Section::Controls,"grab","DNTTK_GRAB",true,"AUTO: PUSH TOWARD A LADDER, CHAIN, POLE OR LEDGE IN THE AIR TO GRAB IT",
+         {{"HOLD KEY","hold","\"hold\""},{"AUTO","auto","\"auto\""},{"AUTO CLIMB","climb","\"climb\""}},0},
         {"GRAB REACH",Section::Controls,"grab_reach","DNTTK_GRAB_REACH",true,"LONG: CATCHES FROM A LITTLE FURTHER BACK",
          {{"LONG","long","\"long\""},{"ORIGINAL","original","\"original\""}},0},
         {"MANTLE",Section::Controls,"mantle","DNTTK_MANTLE",true,"CALM QUICK: ONE SMOOTH PULL. QUICK: TWICE AS FAST",
@@ -1329,7 +1346,7 @@ void write_settings() {
     if(!path || !*path) return;
     // Vanilla is a launch flag (run.py --vanilla, D33); the side file keeps its
     // version 1 "active" field, always Modernized.
-    std::string controls, presentation, bindings;
+    std::string controls, presentation, computer, bindings;
     for(size_t s=0;s<screens.size();++s) for(size_t i=0;i<screens[s].rows.size();++i) {
         const Row& r=screens[s].rows[i];const int v=committed[s][i];
         if(r.link || r.heading || r.section==Section::Game) continue;
@@ -1340,7 +1357,7 @@ void write_settings() {
         } else if(r.slider && r.scale==1) std::snprintf(value,sizeof value,"%d",v);
         else if(r.slider) std::snprintf(value,sizeof value,"%.2f",v*r.scale);
         else std::snprintf(value,sizeof value,"%s",r.choices[v].json);
-        std::string& out=(r.section==Section::Controls || r.section==Section::Sound) ? controls : presentation;
+        std::string& out=(r.section==Section::Controls || r.section==Section::Sound) ? controls : r.section==Section::Computer ? computer : presentation;
         out+=std::string(out.empty()?"":",")+"\""+r.key+"\":"+value;
     }
     // D19Z14: the CUSTOM play style's own values, kept while another is on.
@@ -1359,11 +1376,12 @@ void write_settings() {
         const int c=input_pad_binding(Action(a));
         pads+=std::string(a?",":"")+"\""+action_names[a]+"\":\""+pad_tokens[c>=0 && c<pad_code_count ? c : 0]+"\"";
     }
-    const std::string text="{\"version\":1,\"active\":\"modernized\",\"controls\":{"+controls+"},\"presentation\":{"+presentation+"},\"bindings\":{"+bindings+"},\"pad_bindings\":{"+pads+"}}\n";
+    const std::string text="{\"version\":1,\"active\":\"modernized\",\"controls\":{"+controls+"},\"presentation\":{"+presentation+"},\"computer\":{"+computer+"},\"bindings\":{"+bindings+"},\"pad_bindings\":{"+pads+"}}\n";
     const std::string temp=std::string(path)+".tmp";
+    PsxStallPart part(PSX_STALL_FILE);
     if(FILE* f=std::fopen(temp.c_str(),"wb")) {
         const bool ok=std::fwrite(text.data(),1,text.size(),f)==text.size();
-        if(std::fclose(f)==0 && ok && std::rename(temp.c_str(),path)==0) {++writes;return;}
+        if(std::fclose(f)==0 && ok && psx_replace_file(temp.c_str(),path)==0) {++writes;return;}
     }
     std::remove(temp.c_str());
     std::fprintf(stderr,"[TTK menu] could not write %s\n",path);
@@ -1382,7 +1400,7 @@ Repeat rep_up,rep_down,rep_left,rep_right;
 // EDuke32's own pad repeat (control.cpp USERINPUTDELAY 500 ms, then
 // USERINPUTFASTDELAY 60 ms). D19B's rule of one step per drawn image is gone:
 // the menu layer (D19Z8) shows every step on the next present.
-extern "C" uint64_t s_frame_count;
+extern "C" PSX_RL uint64_t s_frame_count;
 constexpr uint64_t repeat_delay_ms=500, repeat_step_ms=60;
 uint64_t repeat_due=0;   // D19B diagnostics: when the last repeat step was due (SDL ms)
 int repeat(Repeat& r,bool held,int taps,uint64_t now) {
@@ -2538,6 +2556,7 @@ void apply_live(const Row& r,int v) {
     if(key=="frame_rate" && !frame_rate_set(value)) return;
     if(key=="fps") {fps_seen=!std::strcmp(value,"1");psx_mod_set_fps_display(fps_seen);return;}
     if(key=="vsync") psx_mod_request_vsync(!std::strcmp(value,"off") ? 0 : !std::strcmp(value,"adaptive") ? -1 : 1);
+    if(key=="power_saver") ttk::power_saver_set(!std::strcmp(value,"on"));
     if(key=="world_renderer" && !world_renderer_request(!std::strcmp(value,"classic"))) return;
     if(key=="antialiasing") psx_mod_gpu_set_post(0,!std::strcmp(value,"fxaa"));
     if(key=="ambient_occlusion") psx_mod_gpu_set_post(1,!std::strcmp(value,"on"));
@@ -2682,27 +2701,31 @@ void graphics_custom() {
 // D19Z14: PLAY STYLE. The rows a style sets, all on CUSTOMIZE STYLE
 // (player_profiles.PLAY_STYLES, kept in step by test_play_style). CLASSIC is
 // the original motion with the original controls: to leave the controls out of
-// it, make both values of "scheme" the same here and there.
-struct StyleRow {const char* key; const char* value[2];};
-const char* const style_names[2]={"modern","classic"};
+// it, make every value of "scheme" the same here and there. SOURCE (D08AK3) is
+// MODERN with its own ground and jumps, and GRAB that climbs by itself.
+constexpr int style_count=3;
+struct StyleRow {const char* key; const char* value[style_count];};
+const char* const style_names[style_count]={"modern","source","classic"};
 const StyleRow style_rows[]={
-    {"scheme",{"modern","legacy"}},
-    {"jump",{"manual","assisted"}},
-    {"standing_jump",{"original","original"}},
-    {"air_push",{"strong","original"}},
-    {"high_ledges",{"auto","original"}},
-    {"jump_walls",{"slide","original"}},
-    {"wall_backflip",{"modern","original"}},
-    {"grab",{"hold","hold"}},
-    {"grab_reach",{"long","original"}},
-    {"mantle",{"calm","original"}},
-    {"shimmy",{"fluid","original"}},
-    {"ladder_climbing",{"modern","classic"}},
-    {"jetpack",{"eduke32","classic"}},
-    {"jetpack_fall",{"steer","drop"}},
-    {"swimming",{"modern","original"}},
-    {"breath_restore",{"instant","classic"}},
-    {"crouch",{"modern","original"}},
+    {"scheme",{"modern","modern","legacy"}},
+    {"ground",{"original","source","original"}},
+    {"jump",{"manual","manual","assisted"}},
+    {"standing_jump",{"original","original","original"}},
+    {"jump_weight",{"original","heavy","original"}},
+    {"air_push",{"strong","strong","original"}},
+    {"high_ledges",{"auto","auto","original"}},
+    {"jump_walls",{"slide","slide","original"}},
+    {"wall_backflip",{"modern","modern","original"}},
+    {"grab",{"hold","climb","hold"}},
+    {"grab_reach",{"long","long","original"}},
+    {"mantle",{"calm","calm","original"}},
+    {"shimmy",{"fluid","fluid","original"}},
+    {"ladder_climbing",{"modern","modern","classic"}},
+    {"jetpack",{"eduke32","eduke32","classic"}},
+    {"jetpack_fall",{"steer","steer","drop"}},
+    {"swimming",{"modern","modern","original"}},
+    {"breath_restore",{"instant","instant","classic"}},
+    {"crouch",{"modern","modern","original"}},
 };
 bool style_key(const std::string& key) {
     for(const auto& r:style_rows) if(key==r.key) return true;
@@ -2728,7 +2751,7 @@ void style_mix_keep() {for(const auto& r:style_rows) style_mix[r.key]=style_valu
 // refreshes the replay workers.
 bool play_style_apply(const std::string& style,const AimRows& left,const std::vector<std::string>& keep={}) {
     int k=-1;
-    for(int i=0;i<2;++i) if(style==style_names[i]) k=i;
+    for(int i=0;i<style_count;++i) if(style==style_names[i]) k=i;
     auto want=[&](const StyleRow& r)->const char* {
         if(k>=0) return r.value[k];
         const auto m=style_mix.find(r.key);
@@ -2745,7 +2768,7 @@ bool play_style_apply(const std::string& style,const AimRows& left,const std::ve
 // kept as the mix.
 void play_style_match() {
     const char* style="custom";
-    for(int k=0;k<2;++k) {
+    for(int k=0;k<style_count;++k) {
         bool all=true;
         for(const auto& r:style_rows) all=all && !std::strcmp(style_value(r.key),r.value[k]);
         if(all) {style=style_names[k];break;}
@@ -4066,7 +4089,11 @@ const char* needs(const Row& r) {
     // MANUAL; pushing, grabbing and steering in the air read the modern
     // controls' input, as mantle_style() does; the steered fall is EDUKE32's.
     const bool assisted=is("jump","assisted"), legacy=is("scheme","legacy");
-    if(k=="standing_jump" && assisted) return "NEEDS JUMP MANUAL";
+    if((k=="standing_jump" || k=="jump_weight") && assisted) return "NEEDS JUMP MANUAL";
+    if(k=="ground") {
+        if(legacy) return "NEEDS CONTROL SCHEME MODERN";
+        if(is("camera","original")) return "NEEDS CAMERA INDEPENDENT, IN ADVANCED";
+    }
     if(k=="air_push" || k=="high_ledges" || k=="grab" || k=="grab_reach") {
         if(legacy) return assisted ? "NEEDS CONTROL SCHEME MODERN AND JUMP MANUAL" : "NEEDS CONTROL SCHEME MODERN";
         if(assisted) return "NEEDS JUMP MANUAL";
@@ -4080,12 +4107,25 @@ const char* needs(const Row& r) {
     if(k=="sound_speech" && is("duke_talk","off")) return "MUTED: DUKE TALK IS OFF";
     return nullptr;
 }
-// D19Z14: a row's description; PLAY STYLE has one a choice.
+// D19Z14: a row's description; PLAY STYLE has one a choice, and so has GRAB (D24W5).
+// The smooth rates end at 240: what goes over it says so, DISPLAY only on a monitor that does.
+const char* frame_rate_desc(const char* value,double display_hz) {
+    if(!std::strcmp(value,"unlimited")) return "ONLY FOR TESTING: IT CAN STUTTER. PLAY WITH AUTO, OR 240 AT MOST";
+    if(!std::strcmp(value,"display") && display_hz>241) return "YOUR DISPLAY RUNS OVER 240, WHICH CAN STUTTER. AUTO IS SMOOTHER";
+    return nullptr;
+}
 const char* row_desc(const Row& r,int v) {
-    static const char* const style[3]={"BUILT FOR MOUSE AND KEYBOARD. STEERED JUMPS, LONG REACH, FAST CLIMBS",
+    static const char* const style[4]={"BUILT FOR MOUSE AND KEYBOARD. STEERED JUMPS, LONG REACH, FAST CLIMBS",
+        "MODERN WITH TIGHT STARTS, STOPS AND JUMPS. CLIMBS BY ITSELF",
         "THE 1998 GAME. SLOWER AND STEADIER, AT HOME ON A D-PAD",
         "YOUR OWN MIX. IT IS KEPT WHEN YOU TRY ANOTHER STYLE"};
-    if(r.key && !std::strcmp(r.key,"play_style") && v>=0 && v<3) return style[v];
+    if(r.key && !std::strcmp(r.key,"play_style") && v>=0 && v<4) return style[v];
+    static const char* const grab[3]={"HOLD THE INTERACT KEY TO GRAB LADDERS AND LEDGES AND TO CLIMB",
+        "PUSH TOWARD A LADDER, CHAIN, POLE OR LEDGE IN THE AIR TO GRAB IT",
+        "AS AUTO, AND KEEP WALKING INTO A CRATE OR LEDGE TO CLIMB IT"};
+    if(r.key && !std::strcmp(r.key,"grab") && v>=0 && v<3) return grab[v];
+    if(r.key && !std::strcmp(r.key,"frame_rate") && v>=0 && v<int(r.choices.size()))
+        if(const char* t=frame_rate_desc(r.choices[v].env,psx_mod_display_refresh_hz())) return t;
     return r.desc;
 }
 // D19F2: the scroll bar's center, where the SELECT scroll mark stood.
@@ -4130,8 +4170,9 @@ void text_audit(Guest& g,const Geometry& geo) {
         if(r.heading) {const int w=g.width(r.label,font_small);add(w<=2*value_room,where+" heading "+std::to_string(w));continue;}
         label(where,r.label);
         for(const Choice& c:r.choices) value(where,c.label);
-        if(r.key && !std::strcmp(r.key,"play_style")) for(int v=0;v<3;++v) desc(where,row_desc(r,v));
+        if(r.key && (!std::strcmp(r.key,"play_style") || !std::strcmp(r.key,"grab") || !std::strcmp(r.key,"frame_rate"))) for(int v=0;v<(int)r.choices.size();++v) desc(where,row_desc(r,v));
         else desc(where,r.desc);
+        if(r.key && !std::strcmp(r.key,"frame_rate")) desc(where,frame_rate_desc("display",360));
         if(!row_live(r)) desc(where,std::string(r.desc)+". NEXT LAUNCH");
     }
     for(const KeyRow& k:key_rows) {
@@ -4873,7 +4914,7 @@ const std::vector<uint32_t>* level_picture(int n) {
         tried=true;
         std::string path;
         if(const char* p=std::getenv("DNTTK_LEVEL_PICTURES")) path=p;
-        else if(auto base=SDL_GetBasePath()) {
+        else if(auto base=ttk_base_path()) {
             path=std::string(base)+"ttk-levels.pack";
 #if !defined(PSX_SDL3)
             SDL_free(base);
@@ -6124,14 +6165,14 @@ bool title_tick(CPUState* cpu,const MenuContext* c) {
         second_character_cmds.clear();
         if(title_enter) {
             // State 6: the idle time starts again and the level choice resets.
-            psx_mod_write_half(fe_timer,idle_fields);psx_mod_write_half(level_choice,0);
+            // D17BG's notice of a missing graphics driver was here. It is up
+            // from the first picture now, for the title can take minutes to
+            // get this far without a driver (driver_notice.cpp, D24L). These
+            // lines fill its place: the training counts of the release build
+            // name the functions below by their line.
+            psx_mod_write_half(fe_timer,idle_fields);
+            psx_mod_write_half(level_choice,0);
             title_enter=false;
-            // D17BG: once per launch, a software OpenGL (no GPU driver) is named.
-            static bool software_told=false;
-            if(!software_told && gl_renderer_is_software()) {
-                software_told=true;
-                host_osd_push_centered("SOFTWARE OPENGL: NO GPU DRIVER. THE GAME WILL RUN SLOWLY AND SOME SURFACES MAY DRAW WRONGLY. INSTALL YOUR GRAPHICS DRIVER.",8000);
-            }
         }
         if(page==Page::Press && pending_state<0) press_tick();   // D20L
         if(page==Page::Main && pending_state<0) {
@@ -6717,9 +6758,10 @@ void best_times_write(const std::string& path,const std::vector<BestTime>& all) 
     std::string text;
     for(const BestTime& b:all) {char line[48];std::snprintf(line,sizeof line,"%d %d %u\n",b.level,b.difficulty,b.ms);text+=line;}
     const std::string temp=path+".tmp";
+    PsxStallPart part(PSX_STALL_FILE);
     if(FILE* f=std::fopen(temp.c_str(),"wb")) {
         const bool ok=std::fwrite(text.data(),1,text.size(),f)==text.size();
-        if(std::fclose(f)==0 && ok && std::rename(temp.c_str(),path.c_str())==0) return;
+        if(std::fclose(f)==0 && ok && psx_replace_file(temp.c_str(),path.c_str())==0) return;
     }
     std::remove(temp.c_str());
     std::fprintf(stderr,"[TTK menu] could not write %s\n",path.c_str());
@@ -7414,9 +7456,11 @@ void console_option_values(const std::string& key,std::vector<std::string>& out)
 }
 } // namespace ttk
 
+namespace ttk {void hidden_look_after_load();}   // hidden_level_look.cpp
 // Called synchronously after successful restore, before any restored present.
 extern "C" void ttk_load_ui_restored() {
     using namespace ttk;
+    costume_after_load();hidden_look_after_load();   // D22K1: pointers into the saving session's mod memory
     load_ui={};
     if(!enabled() || !authentic()) return;
     std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -7545,7 +7589,8 @@ static constexpr int title_cap_w=1024,title_cap_h=48;
 static uint32_t title_out[title_cap_w*title_cap_h];
 namespace ttk {bool vista_mode_quiet() {return vista_mode_flag.load(std::memory_order_relaxed);}}
 namespace ttk {
-std::atomic<bool> vista_quiet_replayed{false};
+PSX_RL std::atomic<bool> vista_quiet_replayed{false};
+PSX_RL_COPY(vista_quiet_replayed)
 bool vista_picture_quiet() {
     if(psx_mod_replay_active()) return vista_quiet_replayed.load(std::memory_order_relaxed);
     return vista_mode_flag.load(std::memory_order_relaxed) || vista_end!=VistaEnd::None;

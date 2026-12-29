@@ -141,6 +141,12 @@ target_sources(psx-runtime PRIVATE src/ttk/pc_input.cpp src/ttk/modern_controls.
 target_compile_definitions(psx-runtime PRIVATE TTK_LIGHTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/lights")
 target_compile_definitions(psx-runtime PRIVATE TTK_ATLAS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/atlas")   # D61 goto landmarks
 target_include_directories(psx-runtime PRIVATE src/ttk)
+if(MINGW)
+    # Windows refuses to start an image of 2 GiB or more. MinGW counts the DWARF
+    # sections in the image size, and with the runtime's 1.4 GiB of static
+    # tables RelWithDebInfo goes over ("not a valid Win32 application").
+    target_link_options(psx-runtime PRIVATE -Wl,--strip-debug)
+endif()
 
 # Explicit opt-in native input checks use the same SDL backend as the player.
 if(TARGET SDL3::SDL3)

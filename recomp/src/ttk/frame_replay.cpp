@@ -58,6 +58,10 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #endif
+#ifdef _WIN32
+#include <x86intrin.h>   // __rdtsc
+#include <process.h>     // getpid
+#endif
 #include <vector>
 #include <unordered_map>
 #include "render_replay.h"

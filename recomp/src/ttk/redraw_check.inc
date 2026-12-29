@@ -563,7 +563,35 @@ void finish(bool job_ok) {
 }
 }  // namespace n1
 #else
+// Not Linux (Windows): there are no forked redraw workers, so nothing is
+// recorded or rebuilt here. worker_draw still names this state; these keep it
+// compiling with the rebuild (D23N4b) and its developer checks switched off.
 namespace n1 {
+struct Store {uint32_t addr,value,size,pc;};
+struct Hook {uint32_t addr,before,after,stores;};
+struct Cost {
+    uint64_t n[4]={},t[4]={};
+    uint64_t save=0,saves=0,att_ok=0,att_fail=0,reload=0,full=0,full_n=0;
+    int depth=0;bool recorded=false;
+} cost;
+inline uint64_t cnow() {return 0;}
+inline void cost_report() {}
+struct CT {uint32_t addr;};
+std::vector<uint8_t> ct_ram_cur,ct_ram_ref,ct_ram_reb,ct_mod_cur,ct_mod_ref,ct_mod_reb;
+std::vector<CT> ct_cur,ct_src,ct_ref,ct_reb;
+uint32_t ct_watch=0;
+inline bool ct_on() {return false;}
+inline void ct_observe(CPUState*,uint32_t,int) {}
+inline void ct_report() {}
+inline int every() {return 0;}
+inline bool recording() {return false;}
+struct Record {uint64_t serial=~0ull;float alpha=0;std::vector<Store> stores;std::vector<Hook> hooks;} prev;
+CPUState prev_flip_cpu{};
+bool n4b_allowed=true,n4b_norecord=false,n4b_ot_take=false,n4b_job=false;
+uint32_t n4b_ot[2][0x1040];
+inline bool n4b_on() {return false;}
+inline bool n4b_run(CPUState&) {return false;}
+inline void n4b_where(uint32_t) {}
 inline void begin(CPUState&,const Params&) {}
 inline void at_flip(const CPUState&) {}
 inline void finish(bool) {}

@@ -1,0 +1,316 @@
+diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+index 24c0fb1..eda26ff 100644
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -90,6 +90,12 @@
+ #endif
+ #include <math.h>
+ #include <time.h>
++/* Windows: <windef.h> (through SDL_opengl.h) defines near and far as empty
++ * macros; this file uses both as ordinary names. */
++#ifdef _WIN32
++#undef near
++#undef far
++#endif
+ #include <stddef.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index 95b497a..ecbd230 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -2801,7 +2801,30 @@ extern "C" int psx_mod_request_display_aspect(uint32_t numerator, uint32_t denom
+ }
+ 
+ static void apply_mod_replay_request();
++#ifdef _WIN32
++extern "C" void psx_w32_fullscreen_clone_guard(int borderless);   /* render_worker.c */
++#endif
++/* After the window is created or enters fullscreen, and every frame. */
++static void psx_w32_fullscreen_guard(SDL_Window* window, bool settle) {
++#ifdef _WIN32
++    if (!window) return;
++#if defined(PSX_SDL3)
++    if (settle) SDL_SyncWindow(window);
++#else
++    (void)settle;
++#endif
++    if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) return;
++    int kind = g_fullscreen ? g_fullscreen : s_fullscreen_target;
++#if defined(PSX_SDL3)
++    kind = SDL_GetWindowFullscreenMode(window) ? 2 : 1;
++#endif
++    psx_w32_fullscreen_clone_guard(kind == 1);
++#else
++    (void)window; (void)settle;
++#endif
++}
+ static void apply_mod_display_requests() {
++    psx_w32_fullscreen_guard(sdl_window, false);
+     const int vsync = s_mod_vsync_request.exchange(-2);
+     if (vsync >= -1) {
+         if (g_present_replay_fn) s_mod_replay_saved_vsync = vsync;
+@@ -2820,6 +2843,7 @@ static void apply_mod_display_requests() {
+             psx_apply_fullscreen_display_mode(sdl_window, mode);
+         }
+         SDL_SetWindowFullscreen(sdl_window, psx_fullscreen_flag_for_mode(mode));
++        psx_w32_fullscreen_guard(sdl_window, true);
+     }
+     const uint32_t aspect = s_mod_aspect_request.exchange(0);
+     if (aspect) {
+@@ -7550,6 +7574,7 @@ static int runtime_ui_set_value(void*, const RecompRuntimeUiItem *item,
+             if (value) psx_apply_fullscreen_display_mode(sdl_window, value);
+             SDL_SetWindowFullscreen(sdl_window,
+                                     psx_fullscreen_flag_for_mode(value));
++            psx_w32_fullscreen_guard(sdl_window, true);
+         }
+     } else if (std::strcmp(item->key,
+                            RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE) == 0) {
+@@ -9150,6 +9175,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+                         target = psx_fullscreen_flag_for_mode(kind);
+                         psx_apply_fullscreen_display_mode(sdl_window, kind);
+                         SDL_SetWindowFullscreen(sdl_window, target);
++                        psx_w32_fullscreen_guard(sdl_window, true);
+                         host_osd_push("Fullscreen", 1500);
+                     }
+                 }
+@@ -15763,6 +15789,7 @@ session_reboot:
+     ttk::input_init(sdl_window);
+     psx_apply_window_icon(sdl_window, argv[0]);
+     if (g_fullscreen) psx_apply_fullscreen_display_mode(sdl_window, g_fullscreen);
++    psx_w32_fullscreen_guard(sdl_window, true);
+ 
+     /* Maximise instead of computing the frame size ourselves.
+      *
+diff --git a/runtime/src/memory.c b/runtime/src/memory.c
+index 808bbbd..53e88ea 100644
+--- a/runtime/src/memory.c
++++ b/runtime/src/memory.c
+@@ -444,6 +444,7 @@ void render_replay_image_untrack(void) {
+ static int trk_ram_page_marked(uint32_t page) { (void)page; return 1; }
+ int render_replay_image_load_tracked(const uint8_t *src, int same, int arm) { (void)same; (void)arm; render_replay_image_load(src); return 0; }
+ void render_replay_image_untrack(void) {}
++uint64_t g_trk_faults = 0, g_trk_pages_copied = 0;   /* read by render_worker.c */
+ #endif
+ 
+ /* D23Y10 (developer, PSX_PUBLISH_TRACK=1, render_worker.c): publishing a
+@@ -586,6 +587,7 @@ int render_replay_image_save_tracked(uint8_t *dst, int slot) {
+ }
+ #else
+ int render_replay_image_save_tracked(uint8_t *dst, int slot) { (void)slot; render_replay_image_save(dst); return 0; }
++uint64_t g_pub_whole = 0, g_pub_pages = 0, g_pub_written = 0;   /* read by render_worker.c */
+ #endif
+ 
+ 
+diff --git a/runtime/src/render_worker.c b/runtime/src/render_worker.c
+index 51629ac..f077d4e 100644
+--- a/runtime/src/render_worker.c
++++ b/runtime/src/render_worker.c
+@@ -44,6 +44,170 @@ uint32_t g_psx_rw_clock_last = 0, g_psx_rw_clock_repeat = 0;
+ #if defined(__linux__)
+ #include <sys/prctl.h>
+ #endif
++#elif defined(_WIN32)
++/* Windows: the same worker code over a clone of this process.
++ * RtlCloneUserProcess (ntdll) copies the address space copy-on-write and
++ * returns in both processes, as fork does. The clone is not registered with
++ * the Windows subsystem, which a worker does not need: it computes, reads and
++ * writes shared memory, and writes to the inherited log. The few POSIX calls
++ * the worker code makes are defined below. */
++#define RW_POSIX 1
++#define RW_WIN32 1
++#include <errno.h>
++#include <signal.h>
++#include <stdatomic.h>
++#include <sys/types.h>
++#include <time.h>
++#include <unistd.h>
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#undef near
++#undef far
++
++#define SIGKILL 9
++#define WNOHANG 1
++#define MAP_FAILED ((void *)-1)
++#define RW_W32_CHILDREN 128
++#define RW_W32_CLONE_INHERIT_HANDLES 2u
++#define RW_W32_STATUS_PROCESS_CLONED 0x129L
++
++typedef LONG (NTAPI *RwCloneFn)(ULONG flags, void *process_sd, void *thread_sd, HANDLE debug_port, void *info);
++typedef LONG (NTAPI *RwDelayFn)(BOOLEAN alertable, LARGE_INTEGER *interval);
++typedef LONG (NTAPI *RwTimerResFn)(ULONG wanted, BOOLEAN set, ULONG *current);
++
++static struct { pid_t pid; HANDLE process; } s_w32_child[RW_W32_CHILDREN];
++static HANDLE s_w32_parent = NULL;   /* this process, for the workers to watch */
++static int s_w32_is_child = 0;
++static DWORD s_w32_parent_pid = 0;
++static RwDelayFn s_w32_delay = NULL;
++
++static FARPROC rw_ntdll(const char *name) {
++    HMODULE n = GetModuleHandleA("ntdll.dll");
++    return n ? GetProcAddress(n, name) : NULL;
++}
++static pid_t rw_fork(void) {
++    static RwCloneFn clone = NULL;
++    static int looked = 0;
++    if (!looked) {
++        looked = 1;
++        clone = (RwCloneFn)(void *)rw_ntdll("RtlCloneUserProcess");
++        s_w32_delay = (RwDelayFn)(void *)rw_ntdll("NtDelayExecution");
++        s_w32_parent_pid = GetCurrentProcessId();
++    }
++    if (!clone) return -1;
++    int at = -1;
++    for (int i = 0; i < RW_W32_CHILDREN; i++) if (!s_w32_child[i].process) { at = i; break; }
++    if (at < 0) return -1;
++    /* RTL_USER_PROCESS_INFORMATION: Length, Process, Thread, then the client
++     * id and the image information, which are not read here. */
++    union { struct { ULONG length; HANDLE process, thread; } head; uint8_t raw[512]; } info;
++    memset(&info, 0, sizeof info);
++    const LONG status = clone(RW_W32_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
++    if (status == RW_W32_STATUS_PROCESS_CLONED) {
++        s_w32_is_child = 1;
++        s_w32_parent = OpenProcess(SYNCHRONIZE, FALSE, s_w32_parent_pid);
++        return 0;
++    }
++    if (status != 0) return -1;
++    CloseHandle(info.head.thread);
++    s_w32_child[at].process = info.head.process;
++    s_w32_child[at].pid = (pid_t)GetProcessId(info.head.process);
++    if (s_w32_child[at].pid <= 0) s_w32_child[at].pid = (pid_t)(0x40000000 + at);
++    return s_w32_child[at].pid;
++}
++static int rw_child_slot(pid_t pid) {
++    for (int i = 0; i < RW_W32_CHILDREN; i++)
++        if (s_w32_child[i].process && s_w32_child[i].pid == pid) return i;
++    return -1;
++}
++static int kill(pid_t pid, int sig) {
++    (void)sig;
++    const int i = rw_child_slot(pid);
++    if (i < 0) { errno = ESRCH; return -1; }
++    return TerminateProcess(s_w32_child[i].process, 9) ? 0 : -1;
++}
++static pid_t waitpid(pid_t pid, int *status, int flags) {
++    const int i = rw_child_slot(pid);
++    if (i < 0) { errno = ECHILD; return -1; }
++    if (WaitForSingleObject(s_w32_child[i].process, (flags & WNOHANG) ? 0 : INFINITE) != WAIT_OBJECT_0) return 0;
++    CloseHandle(s_w32_child[i].process);
++    s_w32_child[i].process = NULL;
++    if (status) *status = 0;
++    return pid;
++}
++/* A worker leaves when this process has gone (PR_SET_PDEATHSIG elsewhere). */
++static int rw_parent_gone(void) {
++    return s_w32_is_child && s_w32_parent && WaitForSingleObject(s_w32_parent, 0) == WAIT_OBJECT_0;
++}
++static void __attribute__((noreturn)) rw_exit(int code) {
++    TerminateProcess(GetCurrentProcess(), (UINT)code);
++    for (;;) {}
++}
++/* A worker's idle wait is a quarter of a millisecond; the default timer of a
++ * new process would make it 15 ms. */
++static void rw_child_init(void) {
++    RwTimerResFn res = (RwTimerResFn)(void *)rw_ntdll("NtSetTimerResolution");
++    ULONG now = 0;
++    if (res) (void)res(5000u, TRUE, &now);
++}
++static int rw_nanosleep(const struct timespec *ts) {
++    LARGE_INTEGER t;
++    t.QuadPart = -(LONGLONG)((ts->tv_sec * 1000000000ll + ts->tv_nsec) / 100);
++    if (s_w32_delay) (void)s_w32_delay(FALSE, &t); else Sleep(1);
++    return 0;
++}
++/* Shared anonymous memory: a page-file section. Its view is inherited shared
++ * by a clone (MapViewOfFile maps with ViewShare). */
++static void *rw_map_shared(size_t bytes) {
++    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
++                                  (DWORD)((uint64_t)bytes >> 32), (DWORD)bytes, NULL);
++    if (!h) return MAP_FAILED;
++    void *m = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, 0);
++    CloseHandle(h);
++    return m ? m : MAP_FAILED;
++}
++/* A clone of a process whose OpenGL window covers its monitor exactly takes
++ * about 230 ms instead of 5 (measured on an AMD driver, 2026-12-28): for such
++ * a window the driver presents through a Direct3D 12 swap chain, and the
++ * clone then copies write-combined driver memory page by page in the kernel,
++ * with the emulation thread stopped. A window one row taller than the monitor
++ * (the extra row is off screen) keeps the driver on its windowed path. The
++ * driver does not go back once it has presented one frame the other way, so
++ * main.cpp calls this right after it creates the window or enters borderless
++ * fullscreen, and again every frame. PSX_W32_FULLSCREEN_GUARD=0 turns it off. */
++static BOOL CALLBACK rw_own_window(HWND h, LPARAM out) {
++    DWORD pid = 0;
++    GetWindowThreadProcessId(h, &pid);
++    if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return TRUE;
++    *(HWND *)out = h;
++    return FALSE;
++}
++void psx_w32_fullscreen_clone_guard(int borderless) {
++    static int on = -1;
++    static HWND h = NULL;
++    if (on < 0) { const char *e = getenv("PSX_W32_FULLSCREEN_GUARD"); on = !(e && e[0] == '0'); }
++    if (!on || !borderless) return;
++    if (!h || !IsWindow(h)) { h = NULL; EnumWindows(rw_own_window, (LPARAM)&h); }
++    if (!h) return;
++    RECT r;
++    MONITORINFO mi;
++    mi.cbSize = sizeof mi;
++    if (!GetWindowRect(h, &r) || !GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
++    if (!EqualRect(&r, &mi.rcMonitor)) return;
++    if (SetWindowPos(h, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top + 1,
++                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
++        static unsigned said = 0;
++        ++said;
++        if (said == 1 || said == 8 || said == 64 || said == 512)
++            fprintf(stdout, "psxrecomp: borderless window one row taller than the monitor (fast worker clones; %u times)\n", said);
++    }
++}
++#define fork() rw_fork()
++#define getppid() (rw_parent_gone() ? (pid_t)0 : s_parent)
++#define _exit(code) rw_exit(code)
++#define nanosleep(ts, rem) rw_nanosleep(ts)
++#define mmap(addr, bytes, prot, flags, fd, off) rw_map_shared(bytes)
++#define setenv(name, value, overwrite) _putenv_s(name, value)
+ #endif
+ 
+ static int s_visual_timing = 0;
+@@ -231,6 +395,9 @@ static void obs_apply(void) {
+  * PROT_NONE; the first access to each is logged ("[fork wipe check]") and the
+  * object is opened again, so the worker carries on. A clean run proves the
+  * objects untouched by workers. */
++#ifdef RW_WIN32
++static void obs_check_worker(void) {}   /* developer check: POSIX signals only */
++#else
+ static void obs_check_fault(int sig, siginfo_t *si, void *ctx) {
+     (void)ctx;
+     const uintptr_t a = (uintptr_t)si->si_addr;
+@@ -253,18 +420,26 @@ static void obs_check_worker(void) {
+     sigaction(SIGSEGV, &sa, NULL);
+     for (int i = 0; i < s_obs_n; i++) (void)mprotect((void *)s_obs[i].lo, s_obs[i].hi - s_obs[i].lo, PROT_NONE);
+ }
++#endif
+ 
+ /* ---- worker side -------------------------------------------------------- */
+ /* Time to Kill D23AH: a profile-guided build's training (-fprofile-generate)
+  * writes its counts at exit, which _exit skips: a retiring worker writes
+  * them first so the redraw path is trained too. In every other build
+  * __gcov_dump does not exist (weak, null) and this is _exit(0). */
++#ifdef RW_WIN32
++static void __attribute__((noreturn)) worker_exit(void) { _exit(0); }
++#else
+ extern void __gcov_dump(void) __attribute__((weak));
+ static void __attribute__((noreturn)) worker_exit(void) {
+     if (__gcov_dump) __gcov_dump();
+     _exit(0);
+ }
++#endif
+ static void worker_main(int index) {
++#ifdef RW_WIN32
++    rw_child_init();
++#endif
+ #if defined(__linux__)
+     (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+ #endif

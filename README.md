@@ -25,6 +25,33 @@ Europe/PAL (SLES-01515) is a different release and will not work.
 
 [Game manual](GAME_MANUAL.md) | [Status](documentation/00-status.md) | [Job board](MODERNIZATION_JOBS.md) | [Documentation](documentation/README.md)
 
+## This fork
+
+This is a fork of
+[MusicMonsterMod/duke-nukem-time-to-kill-recomp](https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp).
+The port itself, everything described below, is MusicMonsterMod's work; thank
+you for it, and for publishing it. The fork lives on the `windows-mingw-build`
+branch and adds:
+
+- **A native Windows build** with MinGW-w64 (MSYS2), no WSL.
+- **One renderer on several graphics devices**: OpenGL, Direct3D 12 and
+  Vulkan. On Windows the device runs in its own process, `psx-gl-server.exe`.
+- **An Android port** (ARM64 and x86_64, Vulkan) with configurable touch
+  controls. Experimental: little tested on real phones.
+- **A launch panel** to pick the graphics device and the disc image.
+- **Picture options**: FXAA, ambient occlusion, a CRT filter, a DOUBLE texture
+  filter that doubles texels without blurring them, water ripples, character
+  shadows whose parts no longer overlap.
+- **Per-room reverb**, under OPTIONS > SOUND > REVERB.
+- **Options that apply at once**; only RESOLUTION waits for the next start.
+
+It also makes choices the original does not: Vanilla mode and the software
+renderer row are no longer offered to players (the original repository has them),
+and Linux has not been re-tested since these changes. Framework changes are in
+`recomp/patches/time-to-kill-windows.patch`. Licenses are unchanged; see
+[Credits](#credits). PSXRecomp is PolyForm Noncommercial, so this fork is
+non-commercial as well. As in the original, **no game data is included**.
+
 ## The story so far
 
 The project started on September 27, 2026 with one goal: Time to Kill on a PC,
@@ -95,8 +122,8 @@ mission-item and gadget icons.
 
 ## Vanilla or Modernized
 
-Modernized is the default. Vanilla is the original game, for one launch, with
-`run.py --vanilla`.
+This fork has Modernized only. The table shows what it changes from the
+original game; Vanilla mode is in the original repository.
 
 | | Vanilla | Modernized |
 | --- | --- | --- |

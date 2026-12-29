@@ -4,6 +4,10 @@
 # ttk_base_path()::home: made once, guarded by the compiler. ttk::disc_palettes: filled under a once flag that every
 # drawing thread passes first; disc_palettes_loaded is stored with release and read with acquire.
 # refuse_redraw_alloc()::told: atomic, decides only whether a log line is printed again.
+# This fork (the device process, picture filters, water, reverb): the s_ao_*, s_pp_* and s_host_water of gpu_gl_renderer.c
+# and its function statics belong to one renderer copy, drawn by one thread. g_psx_post: atomic, and its setter returns in a
+# worker thread. spu.c rr_*, s_rr_*: the sound thread's; the setter and ttk::room_reverb_tick return in a worker, so do
+# room_echo, room_ground*. water_clip()::ripples and make_screens()::s: set once (compiler guard, start-up).
 generated/	cache
 psxrecomp/runtime/src/audio_trace.c	on
 psxrecomp/runtime/src/audio_trace.c	s_event_head
@@ -1963,6 +1967,37 @@ psxrecomp/runtime/src/gpu_gl_renderer.c	verts
 psxrecomp/runtime/src/gpu_gl_renderer.c	written
 psxrecomp/runtime/src/gpu_gl_renderer.c	xm
 psxrecomp/runtime/src/gpu_gl_renderer.c	xmax
+psxrecomp/runtime/src/gpu_gl_renderer.c	broken
+psxrecomp/runtime/src/gpu_gl_renderer.c	mask
+psxrecomp/runtime/src/gpu_gl_renderer.c	radius
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_dfbo
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_draws
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_dtex
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_h
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_prog
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_uDepth
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_uP
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_uPx
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_uS
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_ao_w
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_host_water
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_aa_draws
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_aa_prog
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_aa_uPx
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_aa_uTex
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_crt_draws
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_crt_prog
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_crt_uK
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_crt_uRect
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_crt_uTex
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_crt_uWin
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_h
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_tex
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_pp_w
+psxrecomp/runtime/src/gpu_gl_renderer.c	scan
+psxrecomp/runtime/src/gpu_gl_renderer.c	show
+psxrecomp/runtime/src/gpu_gl_renderer.c	strength
+psxrecomp/runtime/src/gpu_gl_renderer.c	tried
 psxrecomp/runtime/src/gpu_probe.c	gl
 psxrecomp/runtime/src/gpu_render.c	g_b
 psxrecomp/runtime/src/gpu_render.c	g_effective
@@ -3387,6 +3422,7 @@ psxrecomp/runtime/src/shadow_mesh.c	s_nchunks
 psxrecomp/runtime/src/shadow_mesh.c	s_ntris
 psxrecomp/runtime/src/shadow_mesh.c	s_xyz
 psxrecomp/runtime/src/shadow_mesh.c	started
+psxrecomp/runtime/src/shadow_mesh.c	g_psx_post
 psxrecomp/runtime/src/sio.c	active_device
 psxrecomp/runtime/src/sio.c	analog_mode_locked
 psxrecomp/runtime/src/sio.c	g_pad_legacy_cfg
@@ -3552,6 +3588,23 @@ psxrecomp/runtime/src/spu.c	sweep_voice_env
 psxrecomp/runtime/src/spu.c	transfer_addr
 psxrecomp/runtime/src/spu.c	voices
 psxrecomp/runtime/src/spu.c	z
+psxrecomp/runtime/src/spu.c	rr_ap
+psxrecomp/runtime/src/spu.c	rr_ap_pos
+psxrecomp/runtime/src/spu.c	rr_comb
+psxrecomp/runtime/src/spu.c	rr_comb_lp
+psxrecomp/runtime/src/spu.c	rr_comb_pos
+psxrecomp/runtime/src/spu.c	rr_dry_lp
+psxrecomp/runtime/src/spu.c	rr_quiet
+psxrecomp/runtime/src/spu.c	rr_used
+psxrecomp/runtime/src/spu.c	s_rr_alive
+psxrecomp/runtime/src/spu.c	s_rr_damp
+psxrecomp/runtime/src/spu.c	s_rr_fb
+psxrecomp/runtime/src/spu.c	s_rr_muffle
+psxrecomp/runtime/src/spu.c	s_rr_t_damp
+psxrecomp/runtime/src/spu.c	s_rr_t_fb
+psxrecomp/runtime/src/spu.c	s_rr_t_muffle
+psxrecomp/runtime/src/spu.c	s_rr_t_wet
+psxrecomp/runtime/src/spu.c	s_rr_wet
 psxrecomp/runtime/src/spu_shadow.c	s_cfg
 psxrecomp/runtime/src/spu_shadow.c	s_enabled
 psxrecomp/runtime/src/spu_shadow.c	s_info
@@ -4792,6 +4845,7 @@ src/ttk/game_menu.cpp	ttk_menu_layer_quads::ah
 src/ttk/game_menu.cpp	ttk_menu_layer_quads::pixels
 src/ttk/game_menu.cpp	ttk_menu_layer_quads::shown_gen
 src/ttk/game_menu.cpp	ttk_menu_layer_quads::tris
+src/ttk/game_menu.cpp	ttk::make_screens()::{lambda()#1}::operator()() const::s
 src/ttk/gas_widescreen.cpp	gas_widescreen(CPUState*, unsigned int)::disabled
 src/ttk/gas_widescreen.cpp	gas_widescreen(CPUState*, unsigned int)::expected (per thread, not copied)
 src/ttk/gas_widescreen.cpp	gas_widescreen(CPUState*, unsigned int)::memo (per thread, not copied)
@@ -6651,4 +6705,12 @@ psxrecomp/runtime/src/freeze_heartbeat.c	opening
 src/ttk/modern_controls.cpp	ttk::EmittersFixturesOnly::start()::v
 src/ttk/modern_controls.cpp	ttk::auto_climb_debug_json()::buffer
 src/ttk/modern_controls.cpp	ttk::auto_climb_trace()::on
+src/ttk/modern_controls.cpp	ttk::room_echo
+src/ttk/modern_controls.cpp	ttk::room_ground
+src/ttk/modern_controls.cpp	ttk::room_ground_known
+src/ttk/modern_controls.cpp	ttk::room_reverb_measure(unsigned int)::ceiling
+src/ttk/modern_controls.cpp	ttk::room_reverb_measure(unsigned int)::floor
+src/ttk/modern_controls.cpp	ttk::room_reverb_tick()::seen
 src/ttk/near_clip.cpp	ttk::EmittersFixturesOnly::start()::v
+src/ttk/near_clip.cpp	ttk::model_shade(ttk::Frame&, std::vector<ttk::Poly, std::allocator<ttk::Poly> > const&)::grp (per thread, not copied)
+src/ttk/near_clip.cpp	ttk::water_clip(CPUState*)::ripples

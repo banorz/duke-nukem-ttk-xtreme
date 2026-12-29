@@ -1,9 +1,2488 @@
+diff --git a/runtime/include/gl_remote.h b/runtime/include/gl_remote.h
+new file mode 100644
+index 0000000..bb1eb02
+--- /dev/null
++++ b/runtime/include/gl_remote.h
+@@ -0,0 +1,81 @@
++/* gl_remote.h - OpenGL in another process (Windows, PSX_GL_REMOTE=1).
++ *
++ * The redraw workers are copies of this process (render_worker.c), and
++ * Windows copies eagerly every page a driver has pinned: a process that holds
++ * a GPU costs up to hundreds of milliseconds to copy. With the switch on,
++ * this process never opens the GPU: every OpenGL call and the context calls
++ * of SDL are sent to psx-gl-server.exe, which draws into a child window of
++ * the game's window.
++ *
++ * Include this last in a file that calls OpenGL. Off Windows, and with the
++ * switch off, every name means what it meant. */
++#ifndef PSX_GL_REMOTE_H
++#define PSX_GL_REMOTE_H
++
++#ifdef _WIN32
++#include "psx_sdl.h"
++#if defined(PSX_SDL3)
++#include <SDL3/SDL_opengl.h>
++#else
++#include <SDL_opengl.h>
++#endif
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++int   glr_enabled(void);
++void *glr_GetProcAddress(const char *name);
++SDL_GLContext glr_CreateContext(SDL_Window *window);
++int   glr_MakeCurrent(SDL_Window *window, SDL_GLContext context);   /* 0 on success */
++void  glr_DeleteContext(SDL_GLContext context);
++void  glr_SwapWindow(SDL_Window *window);
++int   glr_SetSwapInterval(int interval);                            /* 0 on success */
++void  glr_GetDrawableSize(SDL_Window *window, int *w, int *h);
++int   glr_ExtensionSupported(const char *name);
++SDL_GLContext glr_GetCurrentContext(void);
++SDL_Window   *glr_GetCurrentWindow(void);
++void  glr_note_attribute(int attribute, int value);
++
++#define GLR_PROTOTYPES
++#include "../src/gl_remote_gen.inc"
++#undef GLR_PROTOTYPES
++
++#ifdef __cplusplus
++}
++#endif
++
++#ifndef GLR_NO_REDIRECT
++#define GLR_REDIRECT
++#include "../src/gl_remote_gen.inc"
++#undef GLR_REDIRECT
++#undef SDL_GL_GetProcAddress
++#define SDL_GL_GetProcAddress glr_GetProcAddress
++#undef SDL_GL_CreateContext
++#define SDL_GL_CreateContext glr_CreateContext
++#undef SDL_GL_MakeCurrent
++#define SDL_GL_MakeCurrent glr_MakeCurrent
++#undef SDL_GL_DeleteContext
++#define SDL_GL_DeleteContext glr_DeleteContext
++#undef SDL_GL_DestroyContext
++#define SDL_GL_DestroyContext glr_DeleteContext
++#undef SDL_GL_SwapWindow
++#define SDL_GL_SwapWindow glr_SwapWindow
++#undef SDL_GL_SetSwapInterval
++#define SDL_GL_SetSwapInterval glr_SetSwapInterval
++#undef SDL_GL_GetDrawableSize
++#define SDL_GL_GetDrawableSize glr_GetDrawableSize
++#undef SDL_GL_ExtensionSupported
++#define SDL_GL_ExtensionSupported glr_ExtensionSupported
++#undef SDL_GL_GetCurrentContext
++#define SDL_GL_GetCurrentContext glr_GetCurrentContext
++#undef SDL_GL_GetCurrentWindow
++#define SDL_GL_GetCurrentWindow glr_GetCurrentWindow
++/* A window of this process is never an OpenGL window: that alone loads the driver. */
++#undef SDL_WINDOW_OPENGL
++#define SDL_WINDOW_OPENGL (glr_enabled() ? 0u : 0x2u)
++#define SDL_GL_SetAttribute(a, v) (glr_note_attribute((int)(a), (int)(v)), (SDL_GL_SetAttribute)((a), (v)))
++#endif
++
++#endif /* _WIN32 */
++#endif
+diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
+index 5f334f5..da00fb1 100644
+--- a/runtime/runtime.cmake
++++ b/runtime/runtime.cmake
+@@ -1616,6 +1616,19 @@ function(psxrecomp_add_runtime_target target)
+         # iphlpapi: GetAdaptersAddresses in the launcher's netplay
+         # local-address discovery (MSVC does not link it implicitly).
+         target_link_libraries(${target} PRIVATE ws2_32 iphlpapi dbghelp comdlg32 opengl32)
++        # PSX_GL_REMOTE=1: OpenGL in its own process (gl_remote.h), so the
++        # redraw workers copy a process that holds no GPU.
++        target_sources(${target} PRIVATE ${PSXRECOMP_ROOT}/runtime/src/gl_remote.c)
++        if(NOT TARGET psx-gl-server)
++            add_executable(psx-gl-server ${PSXRECOMP_ROOT}/runtime/src/gl_remote_server.c)
++            target_link_libraries(psx-gl-server PRIVATE user32 gdi32)
++            if(MINGW)
++                target_link_options(psx-gl-server PRIVATE -static)
++            endif()
++            set_target_properties(psx-gl-server PROPERTIES
++                RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:${target}>")
++        endif()
++        add_dependencies(${target} psx-gl-server)
+         # Newer mingw-w64 maps clock_gettime → clock_gettime64 in libwinpthread.
+         # Link it even when netplay code prefers Win32 clocks, so any residual
+         # POSIX time refs (third-party / debug tools) resolve under -static.
+diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
+new file mode 100644
+index 0000000..e83aa1b
+--- /dev/null
++++ b/runtime/src/gl_remote.c
+@@ -0,0 +1,495 @@
++/* gl_remote.c - the game process's side of OpenGL in another process.
++ * See gl_remote.h and gl_remote_proto.h. Windows only. */
++#ifdef _WIN32
++#define GLR_NO_REDIRECT
++#include "gl_remote.h"
++#include "gl_remote_proto.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <windows.h>
++#if !defined(PSX_SDL3)
++#include <SDL_syswm.h>
++#endif
++
++typedef struct GlrCtx {
++    int      k;
++    GlrChan *ch;
++    uint8_t *ring, *answer;
++    uint32_t ring_bytes;
++    HANDLE   ev_cmd, ev_answer;
++    uint64_t tail, next;               /* this side's copy of the tail; the tail once the pending command is sent */
++    int      unpack_alignment, unpack_row_length, pack_alignment;
++    HWND     attached;
++} GlrCtx;
++
++static int       glr_remote = 0;       /* read by the generated calls */
++static GlrCtx   *s_ctl = NULL;         /* channel 0 */
++static CRITICAL_SECTION s_ctl_lock;
++static HANDLE    s_server = NULL;
++static _Atomic int s_next_chan = 1;
++static int       s_share = 0;
++static DWORD     s_pid = 0;            /* a redraw worker is a copy of this process: it must not write */
++static __thread GlrCtx     *t_cur = NULL;
++static __thread SDL_Window *t_win = NULL;
++static uint64_t  s_dummy[64];
++
++int glr_enabled(void) {
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("PSX_GL_REMOTE");
++        on = e && e[0] == '1';
++        glr_remote = on;
++    }
++    return on;
++}
++
++static void glr_fatal(const char *what) {
++    fprintf(stderr, "psxrecomp: OpenGL process: %s (error %lu)\n", what, (unsigned long)GetLastError());
++    fflush(stderr);
++    ExitProcess(3);
++}
++
++static GlrCtx *chan_open(int k) {
++    char name[96];
++    const DWORD pid = GetCurrentProcessId();
++    const uint32_t ring = k ? GLR_RING_BYTES : GLR_CTL_RING, answer = k ? GLR_ANSWER_BYTES : GLR_CTL_ANSWER;
++    GlrCtx *c = (GlrCtx *)calloc(1, sizeof *c);
++    if (!c) glr_fatal("out of memory");
++    snprintf(name, sizeof name, "Local\\psxglr-%lu-%d", (unsigned long)pid, k);
++    HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, GLR_HEAD_BYTES + ring + answer, name);
++    uint8_t *base = map ? (uint8_t *)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
++    if (!base) glr_fatal("no shared memory for a channel");
++    c->k = k;
++    c->ch = (GlrChan *)base;
++    c->ch->ring_bytes = ring;
++    c->ring = base + GLR_HEAD_BYTES;
++    c->answer = c->ring + ring;
++    c->ring_bytes = ring;
++    snprintf(name, sizeof name, "Local\\psxglr-%lu-%d-c", (unsigned long)pid, k);
++    c->ev_cmd = CreateEventA(NULL, FALSE, FALSE, name);
++    snprintf(name, sizeof name, "Local\\psxglr-%lu-%d-a", (unsigned long)pid, k);
++    c->ev_answer = CreateEventA(NULL, FALSE, FALSE, name);
++    if (!c->ev_cmd || !c->ev_answer) glr_fatal("no events for a channel");
++    c->unpack_alignment = c->pack_alignment = 4;
++    return c;
++}
++
++static void server_alive(void) {
++    if (s_server && WaitForSingleObject(s_server, 0) == WAIT_OBJECT_0) {
++        fprintf(stderr, "psxrecomp: the OpenGL process has ended\n");
++        fflush(stderr);
++        ExitProcess(3);
++    }
++}
++
++/* Room for one command of `bytes` (a multiple of 8) at c->tail. */
++static uint64_t *reserve(GlrCtx *c, uint64_t bytes) {
++    const uint64_t R = c->ring_bytes;
++    if (bytes + 16u > R / 2u) return NULL;
++    for (unsigned spins = 0;; spins++) {
++        const uint64_t head = atomic_load_explicit(&c->ch->head, memory_order_acquire);
++        if (c->tail >= head) {
++            if (c->tail + bytes + 8u <= R) break;
++            if (head > bytes + 8u) {   /* continue at the start */
++                *(uint64_t *)(c->ring + c->tail) = GLR_HDR(GLR_OP_WRAP, 0, 1);
++                c->tail = 0;
++                atomic_store_explicit(&c->ch->tail, 0, memory_order_release);
++                continue;
++            }
++        } else if (c->tail + bytes < head) break;
++        if (atomic_load(&c->ch->server_sleeping)) SetEvent(c->ev_cmd);
++        if (spins > 64) { Sleep(0); if ((spins & 1023u) == 0) server_alive(); }
++    }
++    return (uint64_t *)(c->ring + c->tail);
++}
++
++/* Start a command: returns its arguments; data follows them. */
++static uint64_t *begin_on(GlrCtx *c, uint32_t op, uint32_t nargs, uint64_t data_bytes) {
++    const uint64_t bytes = 8u + 8u * nargs + ((data_bytes + 7u) & ~(uint64_t)7u);
++    const int copy = s_pid != GetCurrentProcessId();
++    uint64_t *p = c && !copy ? reserve(c, bytes) : NULL;
++    if (!p) {
++        static int said = 0;
++        if (!copy && !said++) fprintf(stderr, "psxrecomp: OpenGL call %u dropped (%s)\n", op, c ? "too large" : "no context on this thread");
++        if (c) c->next = c->tail;
++        return nargs <= 60 && !data_bytes ? s_dummy : NULL;
++    }
++    p[0] = GLR_HDR(op, nargs, bytes / 8u);
++    c->next = c->tail + bytes;
++    return p + 1;
++}
++static void send_on(GlrCtx *c) {
++    if (!c || c->next == c->tail) return;
++    c->tail = c->next;
++    atomic_store(&c->ch->tail, c->tail);
++    if (atomic_load(&c->ch->server_sleeping)) SetEvent(c->ev_cmd);
++}
++static uint64_t call_on(GlrCtx *c) {
++    if (!c || c->next == c->tail) return 0;
++    send_on(c);
++    for (unsigned spins = 0; atomic_load_explicit(&c->ch->head, memory_order_acquire) != c->tail; spins++) {
++        if (spins < 256) { YieldProcessor(); continue; }
++        atomic_store(&c->ch->client_waiting, 1u);
++        if (atomic_load_explicit(&c->ch->head, memory_order_acquire) != c->tail) WaitForSingleObject(c->ev_answer, 1);
++        atomic_store(&c->ch->client_waiting, 0u);
++        if ((spins & 255u) == 0) server_alive();
++    }
++    return c->ch->answer;
++}
++static uint64_t *glr_begin(uint32_t op, uint32_t nargs, uint64_t data_bytes) { return begin_on(t_cur, op, nargs, data_bytes); }
++static void glr_send(void) { send_on(t_cur); }
++static uint64_t glr_call(void) { return call_on(t_cur); }
++
++#define GLR_CLIENT
++#include "gl_remote_gen.inc"
++#undef GLR_CLIENT
++
++/* ---- calls that carry data or return arrays ------------------------------ */
++
++void APIENTRY glr_glPixelStorei(GLenum p, GLint v) {
++    if (!glr_remote) { glPixelStorei(p, v); return; }
++    if (t_cur) {
++        if (p == 0x0CF5) t_cur->unpack_alignment = v;         /* UNPACK_ALIGNMENT */
++        else if (p == 0x0CF2) t_cur->unpack_row_length = v;   /* UNPACK_ROW_LENGTH */
++        else if (p == 0x0D05) t_cur->pack_alignment = v;      /* PACK_ALIGNMENT */
++    }
++    uint64_t *c = glr_begin(GLR_H_PIXELSTORE, 2, 0);
++    c[0] = p; c[1] = (uint64_t)(int64_t)v;
++    glr_send();
++}
++
++static void gen_names(int kind, GLsizei n, GLuint *out) {
++    if (n <= 0 || !out) return;
++    memset(out, 0, (size_t)n * sizeof *out);
++    if (!t_cur) return;
++    uint64_t *c = glr_begin(GLR_H_GEN, 2, 0);
++    c[0] = (uint64_t)kind; c[1] = (uint64_t)n;
++    (void)glr_call();
++    memcpy(out, t_cur->answer, (size_t)n * sizeof *out);
++}
++static void delete_names(int kind, GLsizei n, const GLuint *in) {
++    if (n <= 0 || !in) return;
++    uint64_t *c = glr_begin(GLR_H_DELETE, 2, (uint64_t)n * 4u);
++    if (!c) return;
++    c[0] = (uint64_t)kind; c[1] = (uint64_t)n;
++    memcpy(c + 2, in, (size_t)n * 4u);
++    glr_send();
++}
++void APIENTRY glr_glGenTextures(GLsizei n, GLuint *out) { if (!glr_remote) { glGenTextures(n, out); return; } gen_names(GLR_K_TEXTURE, n, out); }
++void APIENTRY glr_glDeleteTextures(GLsizei n, const GLuint *in) { if (!glr_remote) { glDeleteTextures(n, in); return; } delete_names(GLR_K_TEXTURE, n, in); }
++void APIENTRY glr_glGenBuffers(GLsizei n, GLuint *out) { gen_names(GLR_K_BUFFER, n, out); }
++void APIENTRY glr_glGenFramebuffers(GLsizei n, GLuint *out) { gen_names(GLR_K_FRAMEBUFFER, n, out); }
++void APIENTRY glr_glGenRenderbuffers(GLsizei n, GLuint *out) { gen_names(GLR_K_RENDERBUFFER, n, out); }
++void APIENTRY glr_glGenVertexArrays(GLsizei n, GLuint *out) { gen_names(GLR_K_VERTEXARRAY, n, out); }
++void APIENTRY glr_glGenQueries(GLsizei n, GLuint *out) { gen_names(GLR_K_QUERY, n, out); }
++void APIENTRY glr_glDeleteFramebuffers(GLsizei n, const GLuint *in) { delete_names(GLR_K_FRAMEBUFFER, n, in); }
++void APIENTRY glr_glDeleteRenderbuffers(GLsizei n, const GLuint *in) { delete_names(GLR_K_RENDERBUFFER, n, in); }
++void APIENTRY glr_glDeleteQueries(GLsizei n, const GLuint *in) { delete_names(GLR_K_QUERY, n, in); }
++
++static uint64_t unpack_bytes(GLsizei w, GLsizei h, GLenum f, GLenum type) {
++    const uint64_t n = glr_image_bytes(w, h, f, type, t_cur ? t_cur->unpack_alignment : 4, t_cur ? t_cur->unpack_row_length : 0, NULL);
++    if (!n && w > 0 && h > 0) {
++        static int said = 0;
++        if (!said++) fprintf(stderr, "psxrecomp: OpenGL upload of an unknown format %x/%x dropped\n", (unsigned)f, (unsigned)type);
++    }
++    return n;
++}
++void APIENTRY glr_glTexImage2D(GLenum t, GLint l, GLint inf, GLsizei w, GLsizei h, GLint border, GLenum f, GLenum type, const void *data) {
++    if (!glr_remote) { glTexImage2D(t, l, inf, w, h, border, f, type, data); return; }
++    const uint64_t n = data ? unpack_bytes(w, h, f, type) : 0;
++    uint64_t *c = glr_begin(GLR_H_TEXIMAGE, 9, n);
++    if (!c) return;
++    c[0] = t; c[1] = (uint64_t)(int64_t)l; c[2] = (uint64_t)(int64_t)inf; c[3] = (uint64_t)(int64_t)w; c[4] = (uint64_t)(int64_t)h;
++    c[5] = (uint64_t)(int64_t)border; c[6] = f; c[7] = type; c[8] = n ? 1u : 0u;
++    if (n) memcpy(c + 9, data, n);
++    glr_send();
++}
++void APIENTRY glr_glTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum type, const void *data) {
++    if (!glr_remote) { glTexSubImage2D(t, l, x, y, w, h, f, type, data); return; }
++    const uint64_t n = data ? unpack_bytes(w, h, f, type) : 0;
++    if (!n) return;
++    uint64_t *c = glr_begin(GLR_H_TEXSUBIMAGE, 8, n);
++    if (!c) return;
++    c[0] = t; c[1] = (uint64_t)(int64_t)l; c[2] = (uint64_t)(int64_t)x; c[3] = (uint64_t)(int64_t)y; c[4] = (uint64_t)(int64_t)w;
++    c[5] = (uint64_t)(int64_t)h; c[6] = f; c[7] = type;
++    memcpy(c + 8, data, n);
++    glr_send();
++}
++void APIENTRY glr_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum type, void *out) {
++    if (!glr_remote) { glReadPixels(x, y, w, h, f, type, out); return; }
++    const uint64_t n = glr_image_bytes(w, h, f, type, t_cur ? t_cur->pack_alignment : 4, 0, NULL);
++    if (!n || n > GLR_ANSWER_BYTES || !out || !t_cur) return;
++    uint64_t *c = glr_begin(GLR_H_READPIXELS, 6, 0);
++    c[0] = (uint64_t)(int64_t)x; c[1] = (uint64_t)(int64_t)y; c[2] = (uint64_t)(int64_t)w; c[3] = (uint64_t)(int64_t)h; c[4] = f; c[5] = type;
++    (void)glr_call();
++    memcpy(out, t_cur->answer, n);
++}
++void APIENTRY glr_glGetTexImage(GLenum t, GLint l, GLenum f, GLenum type, void *out) {
++    if (!glr_remote) { glGetTexImage(t, l, f, type, out); return; }
++    int pixel = 0;
++    (void)glr_image_bytes(1, 1, f, type, 1, 0, &pixel);
++    if (!pixel || !out || !t_cur) return;
++    uint64_t *c = glr_begin(GLR_H_GETTEXIMAGE, 6, 0);
++    c[0] = t; c[1] = (uint64_t)(int64_t)l; c[2] = f; c[3] = type; c[4] = (uint64_t)pixel; c[5] = (uint64_t)t_cur->pack_alignment;
++    (void)glr_call();
++    memcpy(out, t_cur->answer, t_cur->ch->answer_bytes);
++}
++static int values_of(GLenum p) {
++    switch (p) {
++    case 0x0BA2: case 0x0C10: case 0x0C23: case 0x0C22: return 4;   /* VIEWPORT, SCISSOR_BOX, COLOR_WRITEMASK, COLOR_CLEAR_VALUE */
++    case 0x0D3A: case 0x0B70: return 2;                             /* MAX_VIEWPORT_DIMS, DEPTH_RANGE */
++    default: return 1;
++    }
++}
++void APIENTRY glr_glGetIntegerv(GLenum p, GLint *out) {
++    if (!glr_remote) { glGetIntegerv(p, out); return; }
++    if (!out || !t_cur) return;
++    uint64_t *c = glr_begin(GLR_H_GETINTEGERV, 1, 0);
++    c[0] = p;
++    (void)glr_call();
++    memcpy(out, t_cur->answer, (size_t)values_of(p) * sizeof *out);
++}
++void APIENTRY glr_glGetBooleanv(GLenum p, GLboolean *out) {
++    if (!glr_remote) { glGetBooleanv(p, out); return; }
++    if (!out || !t_cur) return;
++    uint64_t *c = glr_begin(GLR_H_GETBOOLEANV, 1, 0);
++    c[0] = p;
++    (void)glr_call();
++    memcpy(out, t_cur->answer, (size_t)values_of(p));
++}
++const GLubyte *APIENTRY glr_glGetString(GLenum n) {
++    if (!glr_remote) return glGetString(n);
++    static struct { GLenum name; char *text; } kept[8];
++    if (!t_cur) return NULL;
++    uint64_t *c = glr_begin(GLR_H_GETSTRING, 1, 0);
++    c[0] = n;
++    if (!glr_call()) return NULL;
++    for (int i = 0; i < 8; i++) {
++        if (kept[i].text && kept[i].name != n) continue;
++        free(kept[i].text);
++        kept[i].name = n;
++        kept[i].text = _strdup((const char *)t_cur->answer);
++        return (const GLubyte *)kept[i].text;
++    }
++    return NULL;
++}
++void APIENTRY glr_glBufferData(GLenum t, GLsizeiptr size, const void *data, GLenum usage) {
++    if (size < 0) return;
++    uint64_t *c = glr_begin(GLR_H_BUFFERDATA, 4, data ? (uint64_t)size : 0);
++    if (!c) return;
++    c[0] = t; c[1] = (uint64_t)size; c[2] = usage; c[3] = data ? 1u : 0u;
++    if (data) memcpy(c + 4, data, (size_t)size);
++    glr_send();
++}
++void APIENTRY glr_glShaderSource(GLuint s, GLsizei count, const char *const *strings, const GLint *lengths) {
++    size_t total = 1;
++    for (GLsizei i = 0; i < count; i++) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
++    uint64_t *c = glr_begin(GLR_H_SHADERSOURCE, 1, total);
++    if (!c) return;
++    c[0] = s;
++    char *d = (char *)(c + 1);
++    for (GLsizei i = 0; i < count; i++) {
++        const size_t n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
++        memcpy(d, strings[i], n);
++        d += n;
++    }
++    *d = 0;
++    glr_send();
++}
++static void get_iv(int kind, GLuint id, GLenum p, GLint *out) {
++    uint64_t *c = glr_begin(GLR_H_GETIV, 3, 0);
++    c[0] = (uint64_t)kind; c[1] = id; c[2] = p;
++    const uint64_t v = glr_call();
++    if (out) *out = (GLint)(int64_t)v;
++}
++void APIENTRY glr_glGetShaderiv(GLuint s, GLenum p, GLint *out) { get_iv(GLR_K_SHADER, s, p, out); }
++void APIENTRY glr_glGetProgramiv(GLuint s, GLenum p, GLint *out) { get_iv(GLR_K_PROGRAM, s, p, out); }
++void APIENTRY glr_glGetQueryObjectiv(GLuint s, GLenum p, GLint *out) { get_iv(GLR_K_QUERYOBJECT, s, p, out); }
++void APIENTRY glr_glGetQueryObjectui64v(GLuint s, GLenum p, GLuint64 *out) {
++    uint64_t *c = glr_begin(GLR_H_GETQUERY64, 2, 0);
++    c[0] = s; c[1] = p;
++    const uint64_t v = glr_call();
++    if (out) *out = v;
++}
++static void info_log(int kind, GLuint id, GLsizei cap, GLsizei *len, char *out) {
++    if (len) *len = 0;
++    if (cap <= 0 || !out) return;
++    out[0] = 0;
++    if (!t_cur) return;
++    uint64_t *c = glr_begin(GLR_H_INFOLOG, 3, 0);
++    c[0] = (uint64_t)kind; c[1] = id; c[2] = (uint64_t)cap;
++    const uint64_t n = glr_call();
++    memcpy(out, t_cur->answer, n < (uint64_t)cap ? n + 1u : (size_t)cap);
++    out[cap - 1] = 0;
++    if (len) *len = (GLsizei)n;
++}
++void APIENTRY glr_glGetShaderInfoLog(GLuint s, GLsizei cap, GLsizei *len, char *out) { info_log(GLR_K_SHADER, s, cap, len, out); }
++void APIENTRY glr_glGetProgramInfoLog(GLuint s, GLsizei cap, GLsizei *len, char *out) { info_log(GLR_K_PROGRAM, s, cap, len, out); }
++void APIENTRY glr_glUniform4fv(GLint l, GLsizei count, const GLfloat *v) {
++    if (count <= 0 || !v) return;
++    uint64_t *c = glr_begin(GLR_H_UNIFORM4FV, 2, (uint64_t)count * 16u);
++    if (!c) return;
++    c[0] = (uint64_t)(int64_t)l; c[1] = (uint64_t)count;
++    memcpy(c + 2, v, (size_t)count * 16u);
++    glr_send();
++}
++void APIENTRY glr_glClearBufferuiv(GLenum b, GLint db, const GLuint *v) {
++    uint64_t *c = glr_begin(GLR_H_CLEARBUFFERUIV, 2, 16);
++    if (!c) return;
++    c[0] = b; c[1] = (uint64_t)(int64_t)db;
++    memcpy(c + 2, v, 16);
++    glr_send();
++}
++GLint APIENTRY glr_glGetUniformLocation(GLuint p, const char *name) {
++    const size_t n = strlen(name) + 1u;
++    uint64_t *c = glr_begin(GLR_H_UNIFORMLOCATION, 1, n);
++    if (!c) return -1;
++    c[0] = p;
++    memcpy(c + 1, name, n);
++    return (GLint)(int64_t)glr_call();
++}
++void APIENTRY glr_glBindFragDataLocationIndexed(GLuint p, GLuint color, GLuint index, const char *name) {
++    const size_t n = strlen(name) + 1u;
++    uint64_t *c = glr_begin(GLR_H_BINDFRAGDATA, 3, n);
++    if (!c) return;
++    c[0] = p; c[1] = color; c[2] = index;
++    memcpy(c + 3, name, n);
++    glr_send();
++}
++static void APIENTRY no_debug_callback(void *callback, const void *user) { (void)callback; (void)user; }
++
++/* ---- contexts ------------------------------------------------------------ */
++
++static void start_server(void) {
++    if (s_ctl) return;
++    s_pid = GetCurrentProcessId();
++    InitializeCriticalSection(&s_ctl_lock);
++    s_ctl = chan_open(0);
++    char exe[MAX_PATH], cmd[MAX_PATH + 64];
++    DWORD n = GetModuleFileNameA(NULL, exe, sizeof exe);
++    while (n && exe[n - 1] != '\\' && exe[n - 1] != '/') n--;
++    snprintf(exe + n, sizeof exe - n, "psx-gl-server.exe");
++    snprintf(cmd, sizeof cmd, "\"%s\" %lu", exe, (unsigned long)GetCurrentProcessId());
++    STARTUPINFOA si;
++    PROCESS_INFORMATION pi;
++    memset(&si, 0, sizeof si);
++    si.cb = sizeof si;
++    if (!CreateProcessA(exe, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) glr_fatal("could not start psx-gl-server.exe");
++    CloseHandle(pi.hThread);
++    s_server = pi.hProcess;
++    fprintf(stdout, "psxrecomp: OpenGL runs in process %lu (PSX_GL_REMOTE=1)\n", (unsigned long)pi.dwProcessId);
++}
++
++static HWND hwnd_of(SDL_Window *window) {
++    if (!window) return NULL;
++#if defined(PSX_SDL3)
++    return (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
++#else
++    SDL_SysWMinfo info;
++    SDL_VERSION(&info.version);
++    return SDL_GetWindowWMInfo(window, &info) ? info.info.win.window : NULL;
++#endif
++}
++/* Draw into the game's window once it is on screen. */
++static void attach(GlrCtx *c, SDL_Window *window) {
++    const HWND h = hwnd_of(window);
++    if (!c || !h || h == c->attached || !IsWindowVisible(h)) return;
++    c->attached = h;
++    uint64_t *a = begin_on(c, GLR_H_ATTACH, 1, 0);
++    a[0] = (uint64_t)(uintptr_t)h;
++    (void)call_on(c);
++}
++
++void glr_note_attribute(int attribute, int value) {
++    if (attribute == (int)SDL_GL_SHARE_WITH_CURRENT_CONTEXT) s_share = value;
++}
++
++SDL_GLContext glr_CreateContext(SDL_Window *window) {
++    if (!glr_enabled()) return SDL_GL_CreateContext(window);
++    start_server();
++    const int k = atomic_fetch_add(&s_next_chan, 1);
++    if (k >= GLR_MAX_CHAN) { fprintf(stderr, "psxrecomp: too many OpenGL contexts\n"); return NULL; }
++    GlrCtx *c = chan_open(k);
++    if (t_cur) { (void)glr_begin(GLR_OP_glFinish, 0, 0); (void)glr_call(); }   /* the context to share with is at rest */
++    EnterCriticalSection(&s_ctl_lock);
++    uint64_t *a = begin_on(s_ctl, GLR_C_NEW_CHANNEL, 2, 0);
++    a[0] = (uint64_t)k;
++    a[1] = (uint64_t)(int64_t)(s_share && t_cur ? t_cur->k : -1);
++    const uint64_t ok = call_on(s_ctl);
++    LeaveCriticalSection(&s_ctl_lock);
++    if (!ok) { fprintf(stderr, "psxrecomp: the OpenGL process could not create a context\n"); return NULL; }
++    t_cur = c;
++    t_win = window;
++    attach(c, window);
++    return (SDL_GLContext)c;
++}
++int glr_MakeCurrent(SDL_Window *window, SDL_GLContext context) {
++    if (!glr_enabled()) return SDL_GL_MakeCurrent(window, context);
++    t_cur = (GlrCtx *)context;
++    t_win = context ? window : NULL;
++    attach(t_cur, window);
++    return 0;
++}
++void glr_DeleteContext(SDL_GLContext context) {
++    if (!glr_enabled()) {
++#if defined(PSX_SDL3)
++        SDL_GL_DestroyContext(context);
++#else
++        SDL_GL_DeleteContext(context);
++#endif
++        return;
++    }
++    if (t_cur == (GlrCtx *)context) { (void)glr_begin(GLR_OP_glFinish, 0, 0); (void)glr_call(); t_cur = NULL; t_win = NULL; }
++}
++void glr_SwapWindow(SDL_Window *window) {
++    if (!glr_enabled()) { SDL_GL_SwapWindow(window); return; }
++    attach(t_cur, window);
++    (void)glr_begin(GLR_H_SWAP, 0, 0);
++    (void)glr_call();
++}
++int glr_SetSwapInterval(int interval) {
++    if (!glr_enabled()) return SDL_GL_SetSwapInterval(interval);
++    uint64_t *c = glr_begin(GLR_H_SWAPINTERVAL, 1, 0);
++    c[0] = (uint64_t)(int64_t)interval;
++    return glr_call() ? 0 : -1;
++}
++void glr_GetDrawableSize(SDL_Window *window, int *w, int *h) {
++    if (!glr_enabled()) { SDL_GL_GetDrawableSize(window, w, h); return; }
++    RECT r = {0, 0, 0, 0};
++    const HWND hw = hwnd_of(window);
++    if (hw) GetClientRect(hw, &r);
++    if (w) *w = (int)(r.right - r.left);
++    if (h) *h = (int)(r.bottom - r.top);
++}
++int glr_ExtensionSupported(const char *name) {
++    if (!glr_enabled()) return SDL_GL_ExtensionSupported(name) ? 1 : 0;
++    const size_t n = strlen(name) + 1u;
++    uint64_t *c = glr_begin(GLR_H_EXTENSION, 0, n);
++    if (!c) return 0;
++    memcpy(c, name, n);
++    return glr_call() ? 1 : 0;
++}
++SDL_GLContext glr_GetCurrentContext(void) {
++    if (!glr_enabled()) return SDL_GL_GetCurrentContext();
++    return (SDL_GLContext)t_cur;
++}
++SDL_Window *glr_GetCurrentWindow(void) {
++    if (!glr_enabled()) return SDL_GL_GetCurrentWindow();
++    return t_win;
++}
++void *glr_GetProcAddress(const char *name) {
++    if (!glr_enabled()) return (void *)SDL_GL_GetProcAddress(name);
++    /* Mapped buffers and program binaries stay in the other process: the
++     * renderer has paths without them. */
++    if (!strcmp(name, "glBufferStorage") || !strcmp(name, "glMapBufferRange") || !strcmp(name, "glGetProgramBinary") ||
++        !strcmp(name, "glProgramBinary"))
++        return NULL;
++    if (!strcmp(name, "glDebugMessageCallback") || !strcmp(name, "glDebugMessageCallbackARB")) return (void *)no_debug_callback;
++    for (size_t i = 0; i < sizeof glr_table / sizeof glr_table[0]; i++)
++        if (!strcmp(glr_table[i].name, name)) return glr_table[i].fn;
++    fprintf(stderr, "psxrecomp: OpenGL function %s is not forwarded\n", name);
++    return NULL;
++}
++#endif /* _WIN32 */
+diff --git a/runtime/src/gl_remote_gen.inc b/runtime/src/gl_remote_gen.inc
+new file mode 100644
+index 0000000..2d9de5d
+--- /dev/null
++++ b/runtime/src/gl_remote_gen.inc
+@@ -0,0 +1,1042 @@
++/* Generated by gl_remote_gen.py. Do not edit. */
++
++#ifdef GLR_OPCODES
++#define GLR_OP_glViewport 1
++#define GLR_OP_glScissor 2
++#define GLR_OP_glClear 3
++#define GLR_OP_glClearColor 4
++#define GLR_OP_glClearDepth 5
++#define GLR_OP_glClearStencil 6
++#define GLR_OP_glColorMask 7
++#define GLR_OP_glDepthMask 8
++#define GLR_OP_glDepthFunc 9
++#define GLR_OP_glEnable 10
++#define GLR_OP_glDisable 11
++#define GLR_OP_glStencilOp 12
++#define GLR_OP_glStencilMask 13
++#define GLR_OP_glStencilFunc 14
++#define GLR_OP_glLineWidth 15
++#define GLR_OP_glReadBuffer 16
++#define GLR_OP_glDrawBuffer 17
++#define GLR_OP_glDrawArrays 18
++#define GLR_OP_glBindTexture 19
++#define GLR_OP_glTexParameteri 20
++#define GLR_OP_glCopyTexSubImage2D 21
++#define GLR_OP_glFlush 22
++#define GLR_OP_glFinish 23
++#define GLR_OP_glGetError 24
++#define GLR_OP_glIsEnabled 25
++#define GLR_OP_glActiveTexture 26
++#define GLR_OP_glAttachShader 27
++#define GLR_OP_glBeginQuery 28
++#define GLR_OP_glBindBuffer 29
++#define GLR_OP_glBindFramebuffer 30
++#define GLR_OP_glBindRenderbuffer 31
++#define GLR_OP_glBindVertexArray 32
++#define GLR_OP_glBlendColor 33
++#define GLR_OP_glBlendEquationSeparate 34
++#define GLR_OP_glBlendFuncSeparate 35
++#define GLR_OP_glBlitFramebuffer 36
++#define GLR_OP_glCompileShader 37
++#define GLR_OP_glCopyBufferSubData 38
++#define GLR_OP_glCopyImageSubData 39
++#define GLR_OP_glDeleteShader 40
++#define GLR_OP_glDeleteSync 41
++#define GLR_OP_glEnableVertexAttribArray 42
++#define GLR_OP_glEndQuery 43
++#define GLR_OP_glFramebufferRenderbuffer 44
++#define GLR_OP_glFramebufferTexture2D 45
++#define GLR_OP_glLinkProgram 46
++#define GLR_OP_glQueryCounter 47
++#define GLR_OP_glRenderbufferStorage 48
++#define GLR_OP_glTexBuffer 49
++#define GLR_OP_glTexStorage2D 50
++#define GLR_OP_glUniform1f 51
++#define GLR_OP_glUniform1i 52
++#define GLR_OP_glUniform2f 53
++#define GLR_OP_glUniform2i 54
++#define GLR_OP_glUniform3f 55
++#define GLR_OP_glUniform3i 56
++#define GLR_OP_glUniform4f 57
++#define GLR_OP_glUniform4i 58
++#define GLR_OP_glUseProgram 59
++#define GLR_OP_glVertexAttribPointer 60
++#define GLR_OP_glWaitSync 61
++#define GLR_OP_glCheckFramebufferStatus 62
++#define GLR_OP_glCreateProgram 63
++#define GLR_OP_glCreateShader 64
++#define GLR_OP_glFenceSync 65
++#define GLR_OP_glClientWaitSync 66
++#define GLR_OP_GEN_END 67
++#endif
++
++#ifdef GLR_REDIRECT
++#define glViewport glr_glViewport
++#define glScissor glr_glScissor
++#define glClear glr_glClear
++#define glClearColor glr_glClearColor
++#define glClearDepth glr_glClearDepth
++#define glClearStencil glr_glClearStencil
++#define glColorMask glr_glColorMask
++#define glDepthMask glr_glDepthMask
++#define glDepthFunc glr_glDepthFunc
++#define glEnable glr_glEnable
++#define glDisable glr_glDisable
++#define glStencilOp glr_glStencilOp
++#define glStencilMask glr_glStencilMask
++#define glStencilFunc glr_glStencilFunc
++#define glLineWidth glr_glLineWidth
++#define glReadBuffer glr_glReadBuffer
++#define glDrawBuffer glr_glDrawBuffer
++#define glDrawArrays glr_glDrawArrays
++#define glBindTexture glr_glBindTexture
++#define glTexParameteri glr_glTexParameteri
++#define glCopyTexSubImage2D glr_glCopyTexSubImage2D
++#define glFlush glr_glFlush
++#define glFinish glr_glFinish
++#define glGetError glr_glGetError
++#define glIsEnabled glr_glIsEnabled
++#define glPixelStorei glr_glPixelStorei
++#define glGenTextures glr_glGenTextures
++#define glDeleteTextures glr_glDeleteTextures
++#define glTexImage2D glr_glTexImage2D
++#define glTexSubImage2D glr_glTexSubImage2D
++#define glReadPixels glr_glReadPixels
++#define glGetTexImage glr_glGetTexImage
++#define glGetIntegerv glr_glGetIntegerv
++#define glGetBooleanv glr_glGetBooleanv
++#define glGetString glr_glGetString
++#endif
++
++#ifdef GLR_PROTOTYPES
++void APIENTRY glr_glViewport(GLint x, GLint y, GLsizei w, GLsizei h);
++void APIENTRY glr_glScissor(GLint x, GLint y, GLsizei w, GLsizei h);
++void APIENTRY glr_glClear(GLbitfield mask);
++void APIENTRY glr_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
++void APIENTRY glr_glClearDepth(GLdouble d);
++void APIENTRY glr_glClearStencil(GLint s);
++void APIENTRY glr_glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a);
++void APIENTRY glr_glDepthMask(GLboolean f);
++void APIENTRY glr_glDepthFunc(GLenum f);
++void APIENTRY glr_glEnable(GLenum cap);
++void APIENTRY glr_glDisable(GLenum cap);
++void APIENTRY glr_glStencilOp(GLenum a, GLenum b, GLenum c);
++void APIENTRY glr_glStencilMask(GLuint m);
++void APIENTRY glr_glStencilFunc(GLenum f, GLint r, GLuint m);
++void APIENTRY glr_glLineWidth(GLfloat w);
++void APIENTRY glr_glReadBuffer(GLenum b);
++void APIENTRY glr_glDrawBuffer(GLenum b);
++void APIENTRY glr_glDrawArrays(GLenum mode, GLint first, GLsizei count);
++void APIENTRY glr_glBindTexture(GLenum t, GLuint n);
++void APIENTRY glr_glTexParameteri(GLenum t, GLenum p, GLint v);
++void APIENTRY glr_glCopyTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h);
++void APIENTRY glr_glFlush(void);
++void APIENTRY glr_glFinish(void);
++GLenum APIENTRY glr_glGetError(void);
++GLboolean APIENTRY glr_glIsEnabled(GLenum cap);
++void APIENTRY glr_glActiveTexture(GLenum t);
++void APIENTRY glr_glAttachShader(GLuint p, GLuint s);
++void APIENTRY glr_glBeginQuery(GLenum t, GLuint id);
++void APIENTRY glr_glBindBuffer(GLenum t, GLuint b);
++void APIENTRY glr_glBindFramebuffer(GLenum t, GLuint f);
++void APIENTRY glr_glBindRenderbuffer(GLenum t, GLuint r);
++void APIENTRY glr_glBindVertexArray(GLuint a);
++void APIENTRY glr_glBlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
++void APIENTRY glr_glBlendEquationSeparate(GLenum a, GLenum b);
++void APIENTRY glr_glBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d);
++void APIENTRY glr_glBlitFramebuffer(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield mask, GLenum filter);
++void APIENTRY glr_glCompileShader(GLuint s);
++void APIENTRY glr_glCopyBufferSubData(GLenum r, GLenum w, GLintptr ro, GLintptr wo, GLsizeiptr size);
++void APIENTRY glr_glCopyImageSubData(GLuint sn, GLenum st, GLint sl, GLint sx, GLint sy, GLint sz, GLuint dn, GLenum dt, GLint dl, GLint dx, GLint dy, GLint dz, GLsizei w, GLsizei h, GLsizei d);
++void APIENTRY glr_glDeleteShader(GLuint s);
++void APIENTRY glr_glDeleteSync(GLsync s);
++void APIENTRY glr_glEnableVertexAttribArray(GLuint i);
++void APIENTRY glr_glEndQuery(GLenum t);
++void APIENTRY glr_glFramebufferRenderbuffer(GLenum t, GLenum a, GLenum rt, GLuint r);
++void APIENTRY glr_glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint tex, GLint level);
++void APIENTRY glr_glLinkProgram(GLuint p);
++void APIENTRY glr_glQueryCounter(GLuint id, GLenum t);
++void APIENTRY glr_glRenderbufferStorage(GLenum t, GLenum f, GLsizei w, GLsizei h);
++void APIENTRY glr_glTexBuffer(GLenum t, GLenum f, GLuint b);
++void APIENTRY glr_glTexStorage2D(GLenum t, GLsizei levels, GLenum f, GLsizei w, GLsizei h);
++void APIENTRY glr_glUniform1f(GLint l, GLfloat a);
++void APIENTRY glr_glUniform1i(GLint l, GLint a);
++void APIENTRY glr_glUniform2f(GLint l, GLfloat a, GLfloat b);
++void APIENTRY glr_glUniform2i(GLint l, GLint a, GLint b);
++void APIENTRY glr_glUniform3f(GLint l, GLfloat a, GLfloat b, GLfloat c);
++void APIENTRY glr_glUniform3i(GLint l, GLint a, GLint b, GLint c);
++void APIENTRY glr_glUniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d);
++void APIENTRY glr_glUniform4i(GLint l, GLint a, GLint b, GLint c, GLint d);
++void APIENTRY glr_glUseProgram(GLuint p);
++void APIENTRY glr_glVertexAttribPointer(GLuint i, GLint size, GLenum type, GLboolean norm, GLsizei stride, const void * offset);
++void APIENTRY glr_glWaitSync(GLsync s, GLbitfield flags, GLuint64 timeout);
++GLenum APIENTRY glr_glCheckFramebufferStatus(GLenum t);
++GLuint APIENTRY glr_glCreateProgram(void);
++GLuint APIENTRY glr_glCreateShader(GLenum t);
++GLsync APIENTRY glr_glFenceSync(GLenum c, GLbitfield flags);
++GLenum APIENTRY glr_glClientWaitSync(GLsync s, GLbitfield flags, GLuint64 timeout);
++void APIENTRY glr_glPixelStorei(GLenum p, GLint v);
++void APIENTRY glr_glGenTextures(GLsizei n, GLuint * out);
++void APIENTRY glr_glDeleteTextures(GLsizei n, const GLuint * in);
++void APIENTRY glr_glTexImage2D(GLenum t, GLint l, GLint inf, GLsizei w, GLsizei h, GLint border, GLenum f, GLenum type, const void * data);
++void APIENTRY glr_glTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum type, const void * data);
++void APIENTRY glr_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum type, void * out);
++void APIENTRY glr_glGetTexImage(GLenum t, GLint l, GLenum f, GLenum type, void * out);
++void APIENTRY glr_glGetIntegerv(GLenum p, GLint * out);
++void APIENTRY glr_glGetBooleanv(GLenum p, GLboolean * out);
++const GLubyte * APIENTRY glr_glGetString(GLenum n);
++void APIENTRY glr_glGenBuffers(GLsizei n, GLuint * out);
++void APIENTRY glr_glGenFramebuffers(GLsizei n, GLuint * out);
++void APIENTRY glr_glGenRenderbuffers(GLsizei n, GLuint * out);
++void APIENTRY glr_glGenVertexArrays(GLsizei n, GLuint * out);
++void APIENTRY glr_glGenQueries(GLsizei n, GLuint * out);
++void APIENTRY glr_glDeleteFramebuffers(GLsizei n, const GLuint * in);
++void APIENTRY glr_glDeleteRenderbuffers(GLsizei n, const GLuint * in);
++void APIENTRY glr_glDeleteQueries(GLsizei n, const GLuint * in);
++void APIENTRY glr_glBufferData(GLenum t, GLsizeiptr size, const void * data, GLenum usage);
++void APIENTRY glr_glShaderSource(GLuint s, GLsizei count, const char *const * strings, const GLint * lengths);
++void APIENTRY glr_glGetShaderiv(GLuint s, GLenum p, GLint * out);
++void APIENTRY glr_glGetProgramiv(GLuint s, GLenum p, GLint * out);
++void APIENTRY glr_glGetQueryObjectiv(GLuint s, GLenum p, GLint * out);
++void APIENTRY glr_glGetQueryObjectui64v(GLuint s, GLenum p, GLuint64 * out);
++void APIENTRY glr_glGetShaderInfoLog(GLuint s, GLsizei cap, GLsizei * len, char * out);
++void APIENTRY glr_glGetProgramInfoLog(GLuint s, GLsizei cap, GLsizei * len, char * out);
++void APIENTRY glr_glUniform4fv(GLint l, GLsizei count, const GLfloat * v);
++void APIENTRY glr_glClearBufferuiv(GLenum b, GLint db, const GLuint * v);
++GLint APIENTRY glr_glGetUniformLocation(GLuint p, const char * name);
++void APIENTRY glr_glBindFragDataLocationIndexed(GLuint p, GLuint color, GLuint index, const char * name);
++#endif
++
++#ifdef GLR_CLIENT
++void APIENTRY glr_glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {
++    if (!glr_remote) { glViewport(x, y, w, h); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glViewport, 4u, 0);
++    q_[0] = (uint64_t)(int64_t)x;
++    q_[1] = (uint64_t)(int64_t)y;
++    q_[2] = (uint64_t)(int64_t)w;
++    q_[3] = (uint64_t)(int64_t)h;
++    glr_send();
++}
++void APIENTRY glr_glScissor(GLint x, GLint y, GLsizei w, GLsizei h) {
++    if (!glr_remote) { glScissor(x, y, w, h); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glScissor, 4u, 0);
++    q_[0] = (uint64_t)(int64_t)x;
++    q_[1] = (uint64_t)(int64_t)y;
++    q_[2] = (uint64_t)(int64_t)w;
++    q_[3] = (uint64_t)(int64_t)h;
++    glr_send();
++}
++void APIENTRY glr_glClear(GLbitfield mask) {
++    if (!glr_remote) { glClear(mask); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glClear, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)mask;
++    glr_send();
++}
++void APIENTRY glr_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
++    if (!glr_remote) { glClearColor(r, g, b, a); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glClearColor, 4u, 0);
++    { float f_ = r; uint32_t u_; memcpy(&u_, &f_, 4); q_[0] = u_; }
++    { float f_ = g; uint32_t u_; memcpy(&u_, &f_, 4); q_[1] = u_; }
++    { float f_ = b; uint32_t u_; memcpy(&u_, &f_, 4); q_[2] = u_; }
++    { float f_ = a; uint32_t u_; memcpy(&u_, &f_, 4); q_[3] = u_; }
++    glr_send();
++}
++void APIENTRY glr_glClearDepth(GLdouble d) {
++    if (!glr_remote) { glClearDepth(d); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glClearDepth, 1u, 0);
++    { double d_ = d; memcpy(&q_[0], &d_, 8); }
++    glr_send();
++}
++void APIENTRY glr_glClearStencil(GLint s) {
++    if (!glr_remote) { glClearStencil(s); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glClearStencil, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)s;
++    glr_send();
++}
++void APIENTRY glr_glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
++    if (!glr_remote) { glColorMask(r, g, b, a); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glColorMask, 4u, 0);
++    q_[0] = (uint64_t)(int64_t)r;
++    q_[1] = (uint64_t)(int64_t)g;
++    q_[2] = (uint64_t)(int64_t)b;
++    q_[3] = (uint64_t)(int64_t)a;
++    glr_send();
++}
++void APIENTRY glr_glDepthMask(GLboolean f) {
++    if (!glr_remote) { glDepthMask(f); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glDepthMask, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)f;
++    glr_send();
++}
++void APIENTRY glr_glDepthFunc(GLenum f) {
++    if (!glr_remote) { glDepthFunc(f); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glDepthFunc, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)f;
++    glr_send();
++}
++void APIENTRY glr_glEnable(GLenum cap) {
++    if (!glr_remote) { glEnable(cap); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glEnable, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)cap;
++    glr_send();
++}
++void APIENTRY glr_glDisable(GLenum cap) {
++    if (!glr_remote) { glDisable(cap); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glDisable, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)cap;
++    glr_send();
++}
++void APIENTRY glr_glStencilOp(GLenum a, GLenum b, GLenum c) {
++    if (!glr_remote) { glStencilOp(a, b, c); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glStencilOp, 3u, 0);
++    q_[0] = (uint64_t)(int64_t)a;
++    q_[1] = (uint64_t)(int64_t)b;
++    q_[2] = (uint64_t)(int64_t)c;
++    glr_send();
++}
++void APIENTRY glr_glStencilMask(GLuint m) {
++    if (!glr_remote) { glStencilMask(m); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glStencilMask, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)m;
++    glr_send();
++}
++void APIENTRY glr_glStencilFunc(GLenum f, GLint r, GLuint m) {
++    if (!glr_remote) { glStencilFunc(f, r, m); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glStencilFunc, 3u, 0);
++    q_[0] = (uint64_t)(int64_t)f;
++    q_[1] = (uint64_t)(int64_t)r;
++    q_[2] = (uint64_t)(int64_t)m;
++    glr_send();
++}
++void APIENTRY glr_glLineWidth(GLfloat w) {
++    if (!glr_remote) { glLineWidth(w); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glLineWidth, 1u, 0);
++    { float f_ = w; uint32_t u_; memcpy(&u_, &f_, 4); q_[0] = u_; }
++    glr_send();
++}
++void APIENTRY glr_glReadBuffer(GLenum b) {
++    if (!glr_remote) { glReadBuffer(b); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glReadBuffer, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)b;
++    glr_send();
++}
++void APIENTRY glr_glDrawBuffer(GLenum b) {
++    if (!glr_remote) { glDrawBuffer(b); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glDrawBuffer, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)b;
++    glr_send();
++}
++void APIENTRY glr_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
++    if (!glr_remote) { glDrawArrays(mode, first, count); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glDrawArrays, 3u, 0);
++    q_[0] = (uint64_t)(int64_t)mode;
++    q_[1] = (uint64_t)(int64_t)first;
++    q_[2] = (uint64_t)(int64_t)count;
++    glr_send();
++}
++void APIENTRY glr_glBindTexture(GLenum t, GLuint n) {
++    if (!glr_remote) { glBindTexture(t, n); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glBindTexture, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)n;
++    glr_send();
++}
++void APIENTRY glr_glTexParameteri(GLenum t, GLenum p, GLint v) {
++    if (!glr_remote) { glTexParameteri(t, p, v); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glTexParameteri, 3u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)p;
++    q_[2] = (uint64_t)(int64_t)v;
++    glr_send();
++}
++void APIENTRY glr_glCopyTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h) {
++    if (!glr_remote) { glCopyTexSubImage2D(t, l, xo, yo, x, y, w, h); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glCopyTexSubImage2D, 8u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)l;
++    q_[2] = (uint64_t)(int64_t)xo;
++    q_[3] = (uint64_t)(int64_t)yo;
++    q_[4] = (uint64_t)(int64_t)x;
++    q_[5] = (uint64_t)(int64_t)y;
++    q_[6] = (uint64_t)(int64_t)w;
++    q_[7] = (uint64_t)(int64_t)h;
++    glr_send();
++}
++void APIENTRY glr_glFlush(void) {
++    if (!glr_remote) { glFlush(); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glFlush, 0u, 0);
++    glr_send();
++}
++void APIENTRY glr_glFinish(void) {
++    if (!glr_remote) { glFinish(); return; }
++    uint64_t *q_ = glr_begin(GLR_OP_glFinish, 0u, 0);
++    (void)glr_call();
++}
++GLenum APIENTRY glr_glGetError(void) {
++    if (!glr_remote) return glGetError();
++    uint64_t *q_ = glr_begin(GLR_OP_glGetError, 0u, 0);
++    return (GLenum)glr_call();
++}
++GLboolean APIENTRY glr_glIsEnabled(GLenum cap) {
++    if (!glr_remote) return glIsEnabled(cap);
++    uint64_t *q_ = glr_begin(GLR_OP_glIsEnabled, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)cap;
++    return (GLboolean)glr_call();
++}
++void APIENTRY glr_glActiveTexture(GLenum t) {
++    uint64_t *q_ = glr_begin(GLR_OP_glActiveTexture, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    glr_send();
++}
++void APIENTRY glr_glAttachShader(GLuint p, GLuint s) {
++    uint64_t *q_ = glr_begin(GLR_OP_glAttachShader, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)p;
++    q_[1] = (uint64_t)(int64_t)s;
++    glr_send();
++}
++void APIENTRY glr_glBeginQuery(GLenum t, GLuint id) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBeginQuery, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)id;
++    glr_send();
++}
++void APIENTRY glr_glBindBuffer(GLenum t, GLuint b) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBindBuffer, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)b;
++    glr_send();
++}
++void APIENTRY glr_glBindFramebuffer(GLenum t, GLuint f) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBindFramebuffer, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)f;
++    glr_send();
++}
++void APIENTRY glr_glBindRenderbuffer(GLenum t, GLuint r) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBindRenderbuffer, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)r;
++    glr_send();
++}
++void APIENTRY glr_glBindVertexArray(GLuint a) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBindVertexArray, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)a;
++    glr_send();
++}
++void APIENTRY glr_glBlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBlendColor, 4u, 0);
++    { float f_ = r; uint32_t u_; memcpy(&u_, &f_, 4); q_[0] = u_; }
++    { float f_ = g; uint32_t u_; memcpy(&u_, &f_, 4); q_[1] = u_; }
++    { float f_ = b; uint32_t u_; memcpy(&u_, &f_, 4); q_[2] = u_; }
++    { float f_ = a; uint32_t u_; memcpy(&u_, &f_, 4); q_[3] = u_; }
++    glr_send();
++}
++void APIENTRY glr_glBlendEquationSeparate(GLenum a, GLenum b) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBlendEquationSeparate, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)a;
++    q_[1] = (uint64_t)(int64_t)b;
++    glr_send();
++}
++void APIENTRY glr_glBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBlendFuncSeparate, 4u, 0);
++    q_[0] = (uint64_t)(int64_t)a;
++    q_[1] = (uint64_t)(int64_t)b;
++    q_[2] = (uint64_t)(int64_t)c;
++    q_[3] = (uint64_t)(int64_t)d;
++    glr_send();
++}
++void APIENTRY glr_glBlitFramebuffer(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield mask, GLenum filter) {
++    uint64_t *q_ = glr_begin(GLR_OP_glBlitFramebuffer, 10u, 0);
++    q_[0] = (uint64_t)(int64_t)a;
++    q_[1] = (uint64_t)(int64_t)b;
++    q_[2] = (uint64_t)(int64_t)c;
++    q_[3] = (uint64_t)(int64_t)d;
++    q_[4] = (uint64_t)(int64_t)e;
++    q_[5] = (uint64_t)(int64_t)f;
++    q_[6] = (uint64_t)(int64_t)g;
++    q_[7] = (uint64_t)(int64_t)h;
++    q_[8] = (uint64_t)(int64_t)mask;
++    q_[9] = (uint64_t)(int64_t)filter;
++    glr_send();
++}
++void APIENTRY glr_glCompileShader(GLuint s) {
++    uint64_t *q_ = glr_begin(GLR_OP_glCompileShader, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)s;
++    glr_send();
++}
++void APIENTRY glr_glCopyBufferSubData(GLenum r, GLenum w, GLintptr ro, GLintptr wo, GLsizeiptr size) {
++    uint64_t *q_ = glr_begin(GLR_OP_glCopyBufferSubData, 5u, 0);
++    q_[0] = (uint64_t)(int64_t)r;
++    q_[1] = (uint64_t)(int64_t)w;
++    q_[2] = (uint64_t)(int64_t)ro;
++    q_[3] = (uint64_t)(int64_t)wo;
++    q_[4] = (uint64_t)(int64_t)size;
++    glr_send();
++}
++void APIENTRY glr_glCopyImageSubData(GLuint sn, GLenum st, GLint sl, GLint sx, GLint sy, GLint sz, GLuint dn, GLenum dt, GLint dl, GLint dx, GLint dy, GLint dz, GLsizei w, GLsizei h, GLsizei d) {
++    uint64_t *q_ = glr_begin(GLR_OP_glCopyImageSubData, 15u, 0);
++    q_[0] = (uint64_t)(int64_t)sn;
++    q_[1] = (uint64_t)(int64_t)st;
++    q_[2] = (uint64_t)(int64_t)sl;
++    q_[3] = (uint64_t)(int64_t)sx;
++    q_[4] = (uint64_t)(int64_t)sy;
++    q_[5] = (uint64_t)(int64_t)sz;
++    q_[6] = (uint64_t)(int64_t)dn;
++    q_[7] = (uint64_t)(int64_t)dt;
++    q_[8] = (uint64_t)(int64_t)dl;
++    q_[9] = (uint64_t)(int64_t)dx;
++    q_[10] = (uint64_t)(int64_t)dy;
++    q_[11] = (uint64_t)(int64_t)dz;
++    q_[12] = (uint64_t)(int64_t)w;
++    q_[13] = (uint64_t)(int64_t)h;
++    q_[14] = (uint64_t)(int64_t)d;
++    glr_send();
++}
++void APIENTRY glr_glDeleteShader(GLuint s) {
++    uint64_t *q_ = glr_begin(GLR_OP_glDeleteShader, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)s;
++    glr_send();
++}
++void APIENTRY glr_glDeleteSync(GLsync s) {
++    uint64_t *q_ = glr_begin(GLR_OP_glDeleteSync, 1u, 0);
++    q_[0] = (uint64_t)(uintptr_t)s;
++    glr_send();
++}
++void APIENTRY glr_glEnableVertexAttribArray(GLuint i) {
++    uint64_t *q_ = glr_begin(GLR_OP_glEnableVertexAttribArray, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)i;
++    glr_send();
++}
++void APIENTRY glr_glEndQuery(GLenum t) {
++    uint64_t *q_ = glr_begin(GLR_OP_glEndQuery, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    glr_send();
++}
++void APIENTRY glr_glFramebufferRenderbuffer(GLenum t, GLenum a, GLenum rt, GLuint r) {
++    uint64_t *q_ = glr_begin(GLR_OP_glFramebufferRenderbuffer, 4u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)a;
++    q_[2] = (uint64_t)(int64_t)rt;
++    q_[3] = (uint64_t)(int64_t)r;
++    glr_send();
++}
++void APIENTRY glr_glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint tex, GLint level) {
++    uint64_t *q_ = glr_begin(GLR_OP_glFramebufferTexture2D, 5u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)a;
++    q_[2] = (uint64_t)(int64_t)tt;
++    q_[3] = (uint64_t)(int64_t)tex;
++    q_[4] = (uint64_t)(int64_t)level;
++    glr_send();
++}
++void APIENTRY glr_glLinkProgram(GLuint p) {
++    uint64_t *q_ = glr_begin(GLR_OP_glLinkProgram, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)p;
++    glr_send();
++}
++void APIENTRY glr_glQueryCounter(GLuint id, GLenum t) {
++    uint64_t *q_ = glr_begin(GLR_OP_glQueryCounter, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)id;
++    q_[1] = (uint64_t)(int64_t)t;
++    glr_send();
++}
++void APIENTRY glr_glRenderbufferStorage(GLenum t, GLenum f, GLsizei w, GLsizei h) {
++    uint64_t *q_ = glr_begin(GLR_OP_glRenderbufferStorage, 4u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)f;
++    q_[2] = (uint64_t)(int64_t)w;
++    q_[3] = (uint64_t)(int64_t)h;
++    glr_send();
++}
++void APIENTRY glr_glTexBuffer(GLenum t, GLenum f, GLuint b) {
++    uint64_t *q_ = glr_begin(GLR_OP_glTexBuffer, 3u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)f;
++    q_[2] = (uint64_t)(int64_t)b;
++    glr_send();
++}
++void APIENTRY glr_glTexStorage2D(GLenum t, GLsizei levels, GLenum f, GLsizei w, GLsizei h) {
++    uint64_t *q_ = glr_begin(GLR_OP_glTexStorage2D, 5u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    q_[1] = (uint64_t)(int64_t)levels;
++    q_[2] = (uint64_t)(int64_t)f;
++    q_[3] = (uint64_t)(int64_t)w;
++    q_[4] = (uint64_t)(int64_t)h;
++    glr_send();
++}
++void APIENTRY glr_glUniform1f(GLint l, GLfloat a) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUniform1f, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)l;
++    { float f_ = a; uint32_t u_; memcpy(&u_, &f_, 4); q_[1] = u_; }
++    glr_send();
++}
++void APIENTRY glr_glUniform1i(GLint l, GLint a) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUniform1i, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)l;
++    q_[1] = (uint64_t)(int64_t)a;
++    glr_send();
++}
++void APIENTRY glr_glUniform2f(GLint l, GLfloat a, GLfloat b) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUniform2f, 3u, 0);
++    q_[0] = (uint64_t)(int64_t)l;
++    { float f_ = a; uint32_t u_; memcpy(&u_, &f_, 4); q_[1] = u_; }
++    { float f_ = b; uint32_t u_; memcpy(&u_, &f_, 4); q_[2] = u_; }
++    glr_send();
++}
++void APIENTRY glr_glUniform2i(GLint l, GLint a, GLint b) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUniform2i, 3u, 0);
++    q_[0] = (uint64_t)(int64_t)l;
++    q_[1] = (uint64_t)(int64_t)a;
++    q_[2] = (uint64_t)(int64_t)b;
++    glr_send();
++}
++void APIENTRY glr_glUniform3f(GLint l, GLfloat a, GLfloat b, GLfloat c) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUniform3f, 4u, 0);
++    q_[0] = (uint64_t)(int64_t)l;
++    { float f_ = a; uint32_t u_; memcpy(&u_, &f_, 4); q_[1] = u_; }
++    { float f_ = b; uint32_t u_; memcpy(&u_, &f_, 4); q_[2] = u_; }
++    { float f_ = c; uint32_t u_; memcpy(&u_, &f_, 4); q_[3] = u_; }
++    glr_send();
++}
++void APIENTRY glr_glUniform3i(GLint l, GLint a, GLint b, GLint c) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUniform3i, 4u, 0);
++    q_[0] = (uint64_t)(int64_t)l;
++    q_[1] = (uint64_t)(int64_t)a;
++    q_[2] = (uint64_t)(int64_t)b;
++    q_[3] = (uint64_t)(int64_t)c;
++    glr_send();
++}
++void APIENTRY glr_glUniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUniform4f, 5u, 0);
++    q_[0] = (uint64_t)(int64_t)l;
++    { float f_ = a; uint32_t u_; memcpy(&u_, &f_, 4); q_[1] = u_; }
++    { float f_ = b; uint32_t u_; memcpy(&u_, &f_, 4); q_[2] = u_; }
++    { float f_ = c; uint32_t u_; memcpy(&u_, &f_, 4); q_[3] = u_; }
++    { float f_ = d; uint32_t u_; memcpy(&u_, &f_, 4); q_[4] = u_; }
++    glr_send();
++}
++void APIENTRY glr_glUniform4i(GLint l, GLint a, GLint b, GLint c, GLint d) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUniform4i, 5u, 0);
++    q_[0] = (uint64_t)(int64_t)l;
++    q_[1] = (uint64_t)(int64_t)a;
++    q_[2] = (uint64_t)(int64_t)b;
++    q_[3] = (uint64_t)(int64_t)c;
++    q_[4] = (uint64_t)(int64_t)d;
++    glr_send();
++}
++void APIENTRY glr_glUseProgram(GLuint p) {
++    uint64_t *q_ = glr_begin(GLR_OP_glUseProgram, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)p;
++    glr_send();
++}
++void APIENTRY glr_glVertexAttribPointer(GLuint i, GLint size, GLenum type, GLboolean norm, GLsizei stride, const void * offset) {
++    uint64_t *q_ = glr_begin(GLR_OP_glVertexAttribPointer, 6u, 0);
++    q_[0] = (uint64_t)(int64_t)i;
++    q_[1] = (uint64_t)(int64_t)size;
++    q_[2] = (uint64_t)(int64_t)type;
++    q_[3] = (uint64_t)(int64_t)norm;
++    q_[4] = (uint64_t)(int64_t)stride;
++    q_[5] = (uint64_t)(uintptr_t)offset;
++    glr_send();
++}
++void APIENTRY glr_glWaitSync(GLsync s, GLbitfield flags, GLuint64 timeout) {
++    uint64_t *q_ = glr_begin(GLR_OP_glWaitSync, 3u, 0);
++    q_[0] = (uint64_t)(uintptr_t)s;
++    q_[1] = (uint64_t)(int64_t)flags;
++    q_[2] = (uint64_t)(int64_t)timeout;
++    glr_send();
++}
++GLenum APIENTRY glr_glCheckFramebufferStatus(GLenum t) {
++    uint64_t *q_ = glr_begin(GLR_OP_glCheckFramebufferStatus, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    return (GLenum)glr_call();
++}
++GLuint APIENTRY glr_glCreateProgram(void) {
++    uint64_t *q_ = glr_begin(GLR_OP_glCreateProgram, 0u, 0);
++    return (GLuint)glr_call();
++}
++GLuint APIENTRY glr_glCreateShader(GLenum t) {
++    uint64_t *q_ = glr_begin(GLR_OP_glCreateShader, 1u, 0);
++    q_[0] = (uint64_t)(int64_t)t;
++    return (GLuint)glr_call();
++}
++GLsync APIENTRY glr_glFenceSync(GLenum c, GLbitfield flags) {
++    uint64_t *q_ = glr_begin(GLR_OP_glFenceSync, 2u, 0);
++    q_[0] = (uint64_t)(int64_t)c;
++    q_[1] = (uint64_t)(int64_t)flags;
++    return (GLsync)(uintptr_t)glr_call();
++}
++GLenum APIENTRY glr_glClientWaitSync(GLsync s, GLbitfield flags, GLuint64 timeout) {
++    uint64_t *q_ = glr_begin(GLR_OP_glClientWaitSync, 3u, 0);
++    q_[0] = (uint64_t)(uintptr_t)s;
++    q_[1] = (uint64_t)(int64_t)flags;
++    q_[2] = (uint64_t)(int64_t)timeout;
++    return (GLenum)glr_call();
++}
++static const struct { const char *name; void *fn; } glr_table[] = {
++    {"glViewport", (void *)glr_glViewport},
++    {"glScissor", (void *)glr_glScissor},
++    {"glClear", (void *)glr_glClear},
++    {"glClearColor", (void *)glr_glClearColor},
++    {"glClearDepth", (void *)glr_glClearDepth},
++    {"glClearStencil", (void *)glr_glClearStencil},
++    {"glColorMask", (void *)glr_glColorMask},
++    {"glDepthMask", (void *)glr_glDepthMask},
++    {"glDepthFunc", (void *)glr_glDepthFunc},
++    {"glEnable", (void *)glr_glEnable},
++    {"glDisable", (void *)glr_glDisable},
++    {"glStencilOp", (void *)glr_glStencilOp},
++    {"glStencilMask", (void *)glr_glStencilMask},
++    {"glStencilFunc", (void *)glr_glStencilFunc},
++    {"glLineWidth", (void *)glr_glLineWidth},
++    {"glReadBuffer", (void *)glr_glReadBuffer},
++    {"glDrawBuffer", (void *)glr_glDrawBuffer},
++    {"glDrawArrays", (void *)glr_glDrawArrays},
++    {"glBindTexture", (void *)glr_glBindTexture},
++    {"glTexParameteri", (void *)glr_glTexParameteri},
++    {"glCopyTexSubImage2D", (void *)glr_glCopyTexSubImage2D},
++    {"glFlush", (void *)glr_glFlush},
++    {"glFinish", (void *)glr_glFinish},
++    {"glGetError", (void *)glr_glGetError},
++    {"glIsEnabled", (void *)glr_glIsEnabled},
++    {"glActiveTexture", (void *)glr_glActiveTexture},
++    {"glAttachShader", (void *)glr_glAttachShader},
++    {"glBeginQuery", (void *)glr_glBeginQuery},
++    {"glBindBuffer", (void *)glr_glBindBuffer},
++    {"glBindFramebuffer", (void *)glr_glBindFramebuffer},
++    {"glBindRenderbuffer", (void *)glr_glBindRenderbuffer},
++    {"glBindVertexArray", (void *)glr_glBindVertexArray},
++    {"glBlendColor", (void *)glr_glBlendColor},
++    {"glBlendEquationSeparate", (void *)glr_glBlendEquationSeparate},
++    {"glBlendFuncSeparate", (void *)glr_glBlendFuncSeparate},
++    {"glBlitFramebuffer", (void *)glr_glBlitFramebuffer},
++    {"glCompileShader", (void *)glr_glCompileShader},
++    {"glCopyBufferSubData", (void *)glr_glCopyBufferSubData},
++    {"glCopyImageSubData", (void *)glr_glCopyImageSubData},
++    {"glDeleteShader", (void *)glr_glDeleteShader},
++    {"glDeleteSync", (void *)glr_glDeleteSync},
++    {"glEnableVertexAttribArray", (void *)glr_glEnableVertexAttribArray},
++    {"glEndQuery", (void *)glr_glEndQuery},
++    {"glFramebufferRenderbuffer", (void *)glr_glFramebufferRenderbuffer},
++    {"glFramebufferTexture2D", (void *)glr_glFramebufferTexture2D},
++    {"glLinkProgram", (void *)glr_glLinkProgram},
++    {"glQueryCounter", (void *)glr_glQueryCounter},
++    {"glRenderbufferStorage", (void *)glr_glRenderbufferStorage},
++    {"glTexBuffer", (void *)glr_glTexBuffer},
++    {"glTexStorage2D", (void *)glr_glTexStorage2D},
++    {"glUniform1f", (void *)glr_glUniform1f},
++    {"glUniform1i", (void *)glr_glUniform1i},
++    {"glUniform2f", (void *)glr_glUniform2f},
++    {"glUniform2i", (void *)glr_glUniform2i},
++    {"glUniform3f", (void *)glr_glUniform3f},
++    {"glUniform3i", (void *)glr_glUniform3i},
++    {"glUniform4f", (void *)glr_glUniform4f},
++    {"glUniform4i", (void *)glr_glUniform4i},
++    {"glUseProgram", (void *)glr_glUseProgram},
++    {"glVertexAttribPointer", (void *)glr_glVertexAttribPointer},
++    {"glWaitSync", (void *)glr_glWaitSync},
++    {"glCheckFramebufferStatus", (void *)glr_glCheckFramebufferStatus},
++    {"glCreateProgram", (void *)glr_glCreateProgram},
++    {"glCreateShader", (void *)glr_glCreateShader},
++    {"glFenceSync", (void *)glr_glFenceSync},
++    {"glClientWaitSync", (void *)glr_glClientWaitSync},
++    {"glPixelStorei", (void *)glr_glPixelStorei},
++    {"glGenTextures", (void *)glr_glGenTextures},
++    {"glDeleteTextures", (void *)glr_glDeleteTextures},
++    {"glTexImage2D", (void *)glr_glTexImage2D},
++    {"glTexSubImage2D", (void *)glr_glTexSubImage2D},
++    {"glReadPixels", (void *)glr_glReadPixels},
++    {"glGetTexImage", (void *)glr_glGetTexImage},
++    {"glGetIntegerv", (void *)glr_glGetIntegerv},
++    {"glGetBooleanv", (void *)glr_glGetBooleanv},
++    {"glGetString", (void *)glr_glGetString},
++    {"glGenBuffers", (void *)glr_glGenBuffers},
++    {"glGenFramebuffers", (void *)glr_glGenFramebuffers},
++    {"glGenRenderbuffers", (void *)glr_glGenRenderbuffers},
++    {"glGenVertexArrays", (void *)glr_glGenVertexArrays},
++    {"glGenQueries", (void *)glr_glGenQueries},
++    {"glDeleteFramebuffers", (void *)glr_glDeleteFramebuffers},
++    {"glDeleteRenderbuffers", (void *)glr_glDeleteRenderbuffers},
++    {"glDeleteQueries", (void *)glr_glDeleteQueries},
++    {"glBufferData", (void *)glr_glBufferData},
++    {"glShaderSource", (void *)glr_glShaderSource},
++    {"glGetShaderiv", (void *)glr_glGetShaderiv},
++    {"glGetProgramiv", (void *)glr_glGetProgramiv},
++    {"glGetQueryObjectiv", (void *)glr_glGetQueryObjectiv},
++    {"glGetQueryObjectui64v", (void *)glr_glGetQueryObjectui64v},
++    {"glGetShaderInfoLog", (void *)glr_glGetShaderInfoLog},
++    {"glGetProgramInfoLog", (void *)glr_glGetProgramInfoLog},
++    {"glUniform4fv", (void *)glr_glUniform4fv},
++    {"glClearBufferuiv", (void *)glr_glClearBufferuiv},
++    {"glGetUniformLocation", (void *)glr_glGetUniformLocation},
++    {"glBindFragDataLocationIndexed", (void *)glr_glBindFragDataLocationIndexed},
++};
++#endif
++
++#ifdef GLR_SERVER
++static void (APIENTRY *r_glViewport)(GLint, GLint, GLsizei, GLsizei);
++static void (APIENTRY *r_glScissor)(GLint, GLint, GLsizei, GLsizei);
++static void (APIENTRY *r_glClear)(GLbitfield);
++static void (APIENTRY *r_glClearColor)(GLfloat, GLfloat, GLfloat, GLfloat);
++static void (APIENTRY *r_glClearDepth)(GLdouble);
++static void (APIENTRY *r_glClearStencil)(GLint);
++static void (APIENTRY *r_glColorMask)(GLboolean, GLboolean, GLboolean, GLboolean);
++static void (APIENTRY *r_glDepthMask)(GLboolean);
++static void (APIENTRY *r_glDepthFunc)(GLenum);
++static void (APIENTRY *r_glEnable)(GLenum);
++static void (APIENTRY *r_glDisable)(GLenum);
++static void (APIENTRY *r_glStencilOp)(GLenum, GLenum, GLenum);
++static void (APIENTRY *r_glStencilMask)(GLuint);
++static void (APIENTRY *r_glStencilFunc)(GLenum, GLint, GLuint);
++static void (APIENTRY *r_glLineWidth)(GLfloat);
++static void (APIENTRY *r_glReadBuffer)(GLenum);
++static void (APIENTRY *r_glDrawBuffer)(GLenum);
++static void (APIENTRY *r_glDrawArrays)(GLenum, GLint, GLsizei);
++static void (APIENTRY *r_glBindTexture)(GLenum, GLuint);
++static void (APIENTRY *r_glTexParameteri)(GLenum, GLenum, GLint);
++static void (APIENTRY *r_glCopyTexSubImage2D)(GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei);
++static void (APIENTRY *r_glFlush)(void);
++static void (APIENTRY *r_glFinish)(void);
++static GLenum (APIENTRY *r_glGetError)(void);
++static GLboolean (APIENTRY *r_glIsEnabled)(GLenum);
++static void (APIENTRY *r_glActiveTexture)(GLenum);
++static void (APIENTRY *r_glAttachShader)(GLuint, GLuint);
++static void (APIENTRY *r_glBeginQuery)(GLenum, GLuint);
++static void (APIENTRY *r_glBindBuffer)(GLenum, GLuint);
++static void (APIENTRY *r_glBindFramebuffer)(GLenum, GLuint);
++static void (APIENTRY *r_glBindRenderbuffer)(GLenum, GLuint);
++static void (APIENTRY *r_glBindVertexArray)(GLuint);
++static void (APIENTRY *r_glBlendColor)(GLfloat, GLfloat, GLfloat, GLfloat);
++static void (APIENTRY *r_glBlendEquationSeparate)(GLenum, GLenum);
++static void (APIENTRY *r_glBlendFuncSeparate)(GLenum, GLenum, GLenum, GLenum);
++static void (APIENTRY *r_glBlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
++static void (APIENTRY *r_glCompileShader)(GLuint);
++static void (APIENTRY *r_glCopyBufferSubData)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
++static void (APIENTRY *r_glCopyImageSubData)(GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei);
++static void (APIENTRY *r_glDeleteShader)(GLuint);
++static void (APIENTRY *r_glDeleteSync)(GLsync);
++static void (APIENTRY *r_glEnableVertexAttribArray)(GLuint);
++static void (APIENTRY *r_glEndQuery)(GLenum);
++static void (APIENTRY *r_glFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
++static void (APIENTRY *r_glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
++static void (APIENTRY *r_glLinkProgram)(GLuint);
++static void (APIENTRY *r_glQueryCounter)(GLuint, GLenum);
++static void (APIENTRY *r_glRenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
++static void (APIENTRY *r_glTexBuffer)(GLenum, GLenum, GLuint);
++static void (APIENTRY *r_glTexStorage2D)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
++static void (APIENTRY *r_glUniform1f)(GLint, GLfloat);
++static void (APIENTRY *r_glUniform1i)(GLint, GLint);
++static void (APIENTRY *r_glUniform2f)(GLint, GLfloat, GLfloat);
++static void (APIENTRY *r_glUniform2i)(GLint, GLint, GLint);
++static void (APIENTRY *r_glUniform3f)(GLint, GLfloat, GLfloat, GLfloat);
++static void (APIENTRY *r_glUniform3i)(GLint, GLint, GLint, GLint);
++static void (APIENTRY *r_glUniform4f)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
++static void (APIENTRY *r_glUniform4i)(GLint, GLint, GLint, GLint, GLint);
++static void (APIENTRY *r_glUseProgram)(GLuint);
++static void (APIENTRY *r_glVertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void *);
++static void (APIENTRY *r_glWaitSync)(GLsync, GLbitfield, GLuint64);
++static GLenum (APIENTRY *r_glCheckFramebufferStatus)(GLenum);
++static GLuint (APIENTRY *r_glCreateProgram)(void);
++static GLuint (APIENTRY *r_glCreateShader)(GLenum);
++static GLsync (APIENTRY *r_glFenceSync)(GLenum, GLbitfield);
++static GLenum (APIENTRY *r_glClientWaitSync)(GLsync, GLbitfield, GLuint64);
++static void (APIENTRY *r_glPixelStorei)(GLenum, GLint);
++static void (APIENTRY *r_glGenTextures)(GLsizei, GLuint *);
++static void (APIENTRY *r_glDeleteTextures)(GLsizei, const GLuint *);
++static void (APIENTRY *r_glTexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
++static void (APIENTRY *r_glTexSubImage2D)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *);
++static void (APIENTRY *r_glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
++static void (APIENTRY *r_glGetTexImage)(GLenum, GLint, GLenum, GLenum, void *);
++static void (APIENTRY *r_glGetIntegerv)(GLenum, GLint *);
++static void (APIENTRY *r_glGetBooleanv)(GLenum, GLboolean *);
++static const GLubyte * (APIENTRY *r_glGetString)(GLenum);
++static void (APIENTRY *r_glGenBuffers)(GLsizei, GLuint *);
++static void (APIENTRY *r_glGenFramebuffers)(GLsizei, GLuint *);
++static void (APIENTRY *r_glGenRenderbuffers)(GLsizei, GLuint *);
++static void (APIENTRY *r_glGenVertexArrays)(GLsizei, GLuint *);
++static void (APIENTRY *r_glGenQueries)(GLsizei, GLuint *);
++static void (APIENTRY *r_glDeleteFramebuffers)(GLsizei, const GLuint *);
++static void (APIENTRY *r_glDeleteRenderbuffers)(GLsizei, const GLuint *);
++static void (APIENTRY *r_glDeleteQueries)(GLsizei, const GLuint *);
++static void (APIENTRY *r_glBufferData)(GLenum, GLsizeiptr, const void *, GLenum);
++static void (APIENTRY *r_glShaderSource)(GLuint, GLsizei, const char *const *, const GLint *);
++static void (APIENTRY *r_glGetShaderiv)(GLuint, GLenum, GLint *);
++static void (APIENTRY *r_glGetProgramiv)(GLuint, GLenum, GLint *);
++static void (APIENTRY *r_glGetQueryObjectiv)(GLuint, GLenum, GLint *);
++static void (APIENTRY *r_glGetQueryObjectui64v)(GLuint, GLenum, GLuint64 *);
++static void (APIENTRY *r_glGetShaderInfoLog)(GLuint, GLsizei, GLsizei *, char *);
++static void (APIENTRY *r_glGetProgramInfoLog)(GLuint, GLsizei, GLsizei *, char *);
++static void (APIENTRY *r_glUniform4fv)(GLint, GLsizei, const GLfloat *);
++static void (APIENTRY *r_glClearBufferuiv)(GLenum, GLint, const GLuint *);
++static GLint (APIENTRY *r_glGetUniformLocation)(GLuint, const char *);
++static void (APIENTRY *r_glBindFragDataLocationIndexed)(GLuint, GLuint, GLuint, const char *);
++static const struct { const char *name; void **fn; } glr_load_table[] = {
++    {"glViewport", (void **)&r_glViewport},
++    {"glScissor", (void **)&r_glScissor},
++    {"glClear", (void **)&r_glClear},
++    {"glClearColor", (void **)&r_glClearColor},
++    {"glClearDepth", (void **)&r_glClearDepth},
++    {"glClearStencil", (void **)&r_glClearStencil},
++    {"glColorMask", (void **)&r_glColorMask},
++    {"glDepthMask", (void **)&r_glDepthMask},
++    {"glDepthFunc", (void **)&r_glDepthFunc},
++    {"glEnable", (void **)&r_glEnable},
++    {"glDisable", (void **)&r_glDisable},
++    {"glStencilOp", (void **)&r_glStencilOp},
++    {"glStencilMask", (void **)&r_glStencilMask},
++    {"glStencilFunc", (void **)&r_glStencilFunc},
++    {"glLineWidth", (void **)&r_glLineWidth},
++    {"glReadBuffer", (void **)&r_glReadBuffer},
++    {"glDrawBuffer", (void **)&r_glDrawBuffer},
++    {"glDrawArrays", (void **)&r_glDrawArrays},
++    {"glBindTexture", (void **)&r_glBindTexture},
++    {"glTexParameteri", (void **)&r_glTexParameteri},
++    {"glCopyTexSubImage2D", (void **)&r_glCopyTexSubImage2D},
++    {"glFlush", (void **)&r_glFlush},
++    {"glFinish", (void **)&r_glFinish},
++    {"glGetError", (void **)&r_glGetError},
++    {"glIsEnabled", (void **)&r_glIsEnabled},
++    {"glActiveTexture", (void **)&r_glActiveTexture},
++    {"glAttachShader", (void **)&r_glAttachShader},
++    {"glBeginQuery", (void **)&r_glBeginQuery},
++    {"glBindBuffer", (void **)&r_glBindBuffer},
++    {"glBindFramebuffer", (void **)&r_glBindFramebuffer},
++    {"glBindRenderbuffer", (void **)&r_glBindRenderbuffer},
++    {"glBindVertexArray", (void **)&r_glBindVertexArray},
++    {"glBlendColor", (void **)&r_glBlendColor},
++    {"glBlendEquationSeparate", (void **)&r_glBlendEquationSeparate},
++    {"glBlendFuncSeparate", (void **)&r_glBlendFuncSeparate},
++    {"glBlitFramebuffer", (void **)&r_glBlitFramebuffer},
++    {"glCompileShader", (void **)&r_glCompileShader},
++    {"glCopyBufferSubData", (void **)&r_glCopyBufferSubData},
++    {"glCopyImageSubData", (void **)&r_glCopyImageSubData},
++    {"glDeleteShader", (void **)&r_glDeleteShader},
++    {"glDeleteSync", (void **)&r_glDeleteSync},
++    {"glEnableVertexAttribArray", (void **)&r_glEnableVertexAttribArray},
++    {"glEndQuery", (void **)&r_glEndQuery},
++    {"glFramebufferRenderbuffer", (void **)&r_glFramebufferRenderbuffer},
++    {"glFramebufferTexture2D", (void **)&r_glFramebufferTexture2D},
++    {"glLinkProgram", (void **)&r_glLinkProgram},
++    {"glQueryCounter", (void **)&r_glQueryCounter},
++    {"glRenderbufferStorage", (void **)&r_glRenderbufferStorage},
++    {"glTexBuffer", (void **)&r_glTexBuffer},
++    {"glTexStorage2D", (void **)&r_glTexStorage2D},
++    {"glUniform1f", (void **)&r_glUniform1f},
++    {"glUniform1i", (void **)&r_glUniform1i},
++    {"glUniform2f", (void **)&r_glUniform2f},
++    {"glUniform2i", (void **)&r_glUniform2i},
++    {"glUniform3f", (void **)&r_glUniform3f},
++    {"glUniform3i", (void **)&r_glUniform3i},
++    {"glUniform4f", (void **)&r_glUniform4f},
++    {"glUniform4i", (void **)&r_glUniform4i},
++    {"glUseProgram", (void **)&r_glUseProgram},
++    {"glVertexAttribPointer", (void **)&r_glVertexAttribPointer},
++    {"glWaitSync", (void **)&r_glWaitSync},
++    {"glCheckFramebufferStatus", (void **)&r_glCheckFramebufferStatus},
++    {"glCreateProgram", (void **)&r_glCreateProgram},
++    {"glCreateShader", (void **)&r_glCreateShader},
++    {"glFenceSync", (void **)&r_glFenceSync},
++    {"glClientWaitSync", (void **)&r_glClientWaitSync},
++    {"glPixelStorei", (void **)&r_glPixelStorei},
++    {"glGenTextures", (void **)&r_glGenTextures},
++    {"glDeleteTextures", (void **)&r_glDeleteTextures},
++    {"glTexImage2D", (void **)&r_glTexImage2D},
++    {"glTexSubImage2D", (void **)&r_glTexSubImage2D},
++    {"glReadPixels", (void **)&r_glReadPixels},
++    {"glGetTexImage", (void **)&r_glGetTexImage},
++    {"glGetIntegerv", (void **)&r_glGetIntegerv},
++    {"glGetBooleanv", (void **)&r_glGetBooleanv},
++    {"glGetString", (void **)&r_glGetString},
++    {"glGenBuffers", (void **)&r_glGenBuffers},
++    {"glGenFramebuffers", (void **)&r_glGenFramebuffers},
++    {"glGenRenderbuffers", (void **)&r_glGenRenderbuffers},
++    {"glGenVertexArrays", (void **)&r_glGenVertexArrays},
++    {"glGenQueries", (void **)&r_glGenQueries},
++    {"glDeleteFramebuffers", (void **)&r_glDeleteFramebuffers},
++    {"glDeleteRenderbuffers", (void **)&r_glDeleteRenderbuffers},
++    {"glDeleteQueries", (void **)&r_glDeleteQueries},
++    {"glBufferData", (void **)&r_glBufferData},
++    {"glShaderSource", (void **)&r_glShaderSource},
++    {"glGetShaderiv", (void **)&r_glGetShaderiv},
++    {"glGetProgramiv", (void **)&r_glGetProgramiv},
++    {"glGetQueryObjectiv", (void **)&r_glGetQueryObjectiv},
++    {"glGetQueryObjectui64v", (void **)&r_glGetQueryObjectui64v},
++    {"glGetShaderInfoLog", (void **)&r_glGetShaderInfoLog},
++    {"glGetProgramInfoLog", (void **)&r_glGetProgramInfoLog},
++    {"glUniform4fv", (void **)&r_glUniform4fv},
++    {"glClearBufferuiv", (void **)&r_glClearBufferuiv},
++    {"glGetUniformLocation", (void **)&r_glGetUniformLocation},
++    {"glBindFragDataLocationIndexed", (void **)&r_glBindFragDataLocationIndexed},
++};
++static int glr_exec_generated(uint32_t op, const uint64_t *a, uint64_t *answer) {
++    switch (op) {
++    case GLR_OP_glViewport: r_glViewport((GLint)(int64_t)a[0], (GLint)(int64_t)a[1], (GLsizei)(int64_t)a[2], (GLsizei)(int64_t)a[3]); return 1;
++    case GLR_OP_glScissor: r_glScissor((GLint)(int64_t)a[0], (GLint)(int64_t)a[1], (GLsizei)(int64_t)a[2], (GLsizei)(int64_t)a[3]); return 1;
++    case GLR_OP_glClear: r_glClear((GLbitfield)(int64_t)a[0]); return 1;
++    case GLR_OP_glClearColor: r_glClearColor(glr_f(a[0]), glr_f(a[1]), glr_f(a[2]), glr_f(a[3])); return 1;
++    case GLR_OP_glClearDepth: r_glClearDepth(glr_d(a[0])); return 1;
++    case GLR_OP_glClearStencil: r_glClearStencil((GLint)(int64_t)a[0]); return 1;
++    case GLR_OP_glColorMask: r_glColorMask((GLboolean)(int64_t)a[0], (GLboolean)(int64_t)a[1], (GLboolean)(int64_t)a[2], (GLboolean)(int64_t)a[3]); return 1;
++    case GLR_OP_glDepthMask: r_glDepthMask((GLboolean)(int64_t)a[0]); return 1;
++    case GLR_OP_glDepthFunc: r_glDepthFunc((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glEnable: r_glEnable((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glDisable: r_glDisable((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glStencilOp: r_glStencilOp((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLenum)(int64_t)a[2]); return 1;
++    case GLR_OP_glStencilMask: r_glStencilMask((GLuint)(int64_t)a[0]); return 1;
++    case GLR_OP_glStencilFunc: r_glStencilFunc((GLenum)(int64_t)a[0], (GLint)(int64_t)a[1], (GLuint)(int64_t)a[2]); return 1;
++    case GLR_OP_glLineWidth: r_glLineWidth(glr_f(a[0])); return 1;
++    case GLR_OP_glReadBuffer: r_glReadBuffer((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glDrawBuffer: r_glDrawBuffer((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glDrawArrays: r_glDrawArrays((GLenum)(int64_t)a[0], (GLint)(int64_t)a[1], (GLsizei)(int64_t)a[2]); return 1;
++    case GLR_OP_glBindTexture: r_glBindTexture((GLenum)(int64_t)a[0], (GLuint)(int64_t)a[1]); return 1;
++    case GLR_OP_glTexParameteri: r_glTexParameteri((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLint)(int64_t)a[2]); return 1;
++    case GLR_OP_glCopyTexSubImage2D: r_glCopyTexSubImage2D((GLenum)(int64_t)a[0], (GLint)(int64_t)a[1], (GLint)(int64_t)a[2], (GLint)(int64_t)a[3], (GLint)(int64_t)a[4], (GLint)(int64_t)a[5], (GLsizei)(int64_t)a[6], (GLsizei)(int64_t)a[7]); return 1;
++    case GLR_OP_glFlush: r_glFlush(); return 1;
++    case GLR_OP_glFinish: r_glFinish(); return 1;
++    case GLR_OP_glGetError: *answer = (uint64_t)r_glGetError(); return 1;
++    case GLR_OP_glIsEnabled: *answer = (uint64_t)r_glIsEnabled((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glActiveTexture: r_glActiveTexture((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glAttachShader: r_glAttachShader((GLuint)(int64_t)a[0], (GLuint)(int64_t)a[1]); return 1;
++    case GLR_OP_glBeginQuery: r_glBeginQuery((GLenum)(int64_t)a[0], (GLuint)(int64_t)a[1]); return 1;
++    case GLR_OP_glBindBuffer: r_glBindBuffer((GLenum)(int64_t)a[0], (GLuint)(int64_t)a[1]); return 1;
++    case GLR_OP_glBindFramebuffer: r_glBindFramebuffer((GLenum)(int64_t)a[0], (GLuint)(int64_t)a[1]); return 1;
++    case GLR_OP_glBindRenderbuffer: r_glBindRenderbuffer((GLenum)(int64_t)a[0], (GLuint)(int64_t)a[1]); return 1;
++    case GLR_OP_glBindVertexArray: r_glBindVertexArray((GLuint)(int64_t)a[0]); return 1;
++    case GLR_OP_glBlendColor: r_glBlendColor(glr_f(a[0]), glr_f(a[1]), glr_f(a[2]), glr_f(a[3])); return 1;
++    case GLR_OP_glBlendEquationSeparate: r_glBlendEquationSeparate((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1]); return 1;
++    case GLR_OP_glBlendFuncSeparate: r_glBlendFuncSeparate((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLenum)(int64_t)a[2], (GLenum)(int64_t)a[3]); return 1;
++    case GLR_OP_glBlitFramebuffer: r_glBlitFramebuffer((GLint)(int64_t)a[0], (GLint)(int64_t)a[1], (GLint)(int64_t)a[2], (GLint)(int64_t)a[3], (GLint)(int64_t)a[4], (GLint)(int64_t)a[5], (GLint)(int64_t)a[6], (GLint)(int64_t)a[7], (GLbitfield)(int64_t)a[8], (GLenum)(int64_t)a[9]); return 1;
++    case GLR_OP_glCompileShader: r_glCompileShader((GLuint)(int64_t)a[0]); return 1;
++    case GLR_OP_glCopyBufferSubData: r_glCopyBufferSubData((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLintptr)(int64_t)a[2], (GLintptr)(int64_t)a[3], (GLsizeiptr)(int64_t)a[4]); return 1;
++    case GLR_OP_glCopyImageSubData: r_glCopyImageSubData((GLuint)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLint)(int64_t)a[2], (GLint)(int64_t)a[3], (GLint)(int64_t)a[4], (GLint)(int64_t)a[5], (GLuint)(int64_t)a[6], (GLenum)(int64_t)a[7], (GLint)(int64_t)a[8], (GLint)(int64_t)a[9], (GLint)(int64_t)a[10], (GLint)(int64_t)a[11], (GLsizei)(int64_t)a[12], (GLsizei)(int64_t)a[13], (GLsizei)(int64_t)a[14]); return 1;
++    case GLR_OP_glDeleteShader: r_glDeleteShader((GLuint)(int64_t)a[0]); return 1;
++    case GLR_OP_glDeleteSync: r_glDeleteSync((GLsync)(uintptr_t)a[0]); return 1;
++    case GLR_OP_glEnableVertexAttribArray: r_glEnableVertexAttribArray((GLuint)(int64_t)a[0]); return 1;
++    case GLR_OP_glEndQuery: r_glEndQuery((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glFramebufferRenderbuffer: r_glFramebufferRenderbuffer((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLenum)(int64_t)a[2], (GLuint)(int64_t)a[3]); return 1;
++    case GLR_OP_glFramebufferTexture2D: r_glFramebufferTexture2D((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLenum)(int64_t)a[2], (GLuint)(int64_t)a[3], (GLint)(int64_t)a[4]); return 1;
++    case GLR_OP_glLinkProgram: r_glLinkProgram((GLuint)(int64_t)a[0]); return 1;
++    case GLR_OP_glQueryCounter: r_glQueryCounter((GLuint)(int64_t)a[0], (GLenum)(int64_t)a[1]); return 1;
++    case GLR_OP_glRenderbufferStorage: r_glRenderbufferStorage((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLsizei)(int64_t)a[2], (GLsizei)(int64_t)a[3]); return 1;
++    case GLR_OP_glTexBuffer: r_glTexBuffer((GLenum)(int64_t)a[0], (GLenum)(int64_t)a[1], (GLuint)(int64_t)a[2]); return 1;
++    case GLR_OP_glTexStorage2D: r_glTexStorage2D((GLenum)(int64_t)a[0], (GLsizei)(int64_t)a[1], (GLenum)(int64_t)a[2], (GLsizei)(int64_t)a[3], (GLsizei)(int64_t)a[4]); return 1;
++    case GLR_OP_glUniform1f: r_glUniform1f((GLint)(int64_t)a[0], glr_f(a[1])); return 1;
++    case GLR_OP_glUniform1i: r_glUniform1i((GLint)(int64_t)a[0], (GLint)(int64_t)a[1]); return 1;
++    case GLR_OP_glUniform2f: r_glUniform2f((GLint)(int64_t)a[0], glr_f(a[1]), glr_f(a[2])); return 1;
++    case GLR_OP_glUniform2i: r_glUniform2i((GLint)(int64_t)a[0], (GLint)(int64_t)a[1], (GLint)(int64_t)a[2]); return 1;
++    case GLR_OP_glUniform3f: r_glUniform3f((GLint)(int64_t)a[0], glr_f(a[1]), glr_f(a[2]), glr_f(a[3])); return 1;
++    case GLR_OP_glUniform3i: r_glUniform3i((GLint)(int64_t)a[0], (GLint)(int64_t)a[1], (GLint)(int64_t)a[2], (GLint)(int64_t)a[3]); return 1;
++    case GLR_OP_glUniform4f: r_glUniform4f((GLint)(int64_t)a[0], glr_f(a[1]), glr_f(a[2]), glr_f(a[3]), glr_f(a[4])); return 1;
++    case GLR_OP_glUniform4i: r_glUniform4i((GLint)(int64_t)a[0], (GLint)(int64_t)a[1], (GLint)(int64_t)a[2], (GLint)(int64_t)a[3], (GLint)(int64_t)a[4]); return 1;
++    case GLR_OP_glUseProgram: r_glUseProgram((GLuint)(int64_t)a[0]); return 1;
++    case GLR_OP_glVertexAttribPointer: r_glVertexAttribPointer((GLuint)(int64_t)a[0], (GLint)(int64_t)a[1], (GLenum)(int64_t)a[2], (GLboolean)(int64_t)a[3], (GLsizei)(int64_t)a[4], (const void *)(uintptr_t)a[5]); return 1;
++    case GLR_OP_glWaitSync: r_glWaitSync((GLsync)(uintptr_t)a[0], (GLbitfield)(int64_t)a[1], (GLuint64)(int64_t)a[2]); return 1;
++    case GLR_OP_glCheckFramebufferStatus: *answer = (uint64_t)r_glCheckFramebufferStatus((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glCreateProgram: *answer = (uint64_t)r_glCreateProgram(); return 1;
++    case GLR_OP_glCreateShader: *answer = (uint64_t)r_glCreateShader((GLenum)(int64_t)a[0]); return 1;
++    case GLR_OP_glFenceSync: *answer = (uint64_t)(uintptr_t)r_glFenceSync((GLenum)(int64_t)a[0], (GLbitfield)(int64_t)a[1]); return 1;
++    case GLR_OP_glClientWaitSync: *answer = (uint64_t)r_glClientWaitSync((GLsync)(uintptr_t)a[0], (GLbitfield)(int64_t)a[1], (GLuint64)(int64_t)a[2]); return 1;
++    default: return 0;
++    }
++}
++#endif
+diff --git a/runtime/src/gl_remote_gen.py b/runtime/src/gl_remote_gen.py
+new file mode 100644
+index 0000000..5bede9e
+--- /dev/null
++++ b/runtime/src/gl_remote_gen.py
+@@ -0,0 +1,230 @@
++#!/usr/bin/env python3
++"""Writes gl_remote_gen.inc: the OpenGL calls gl_remote.c forwards without
++per-call knowledge (scalar arguments only). Calls that carry data or return
++arrays are written by hand in gl_remote.c and gl_remote_server.c.
++
++Run from this directory: python gl_remote_gen.py
++"""
++import re
++
++# kind: A = queued, S = waits for the answer (returns a scalar or is a barrier)
++# core: 1 = OpenGL 1.1 (opengl32.dll exports it), 0 = resolved by name
++SPEC = """
++A1 void glViewport(GLint x, GLint y, GLsizei w, GLsizei h)
++A1 void glScissor(GLint x, GLint y, GLsizei w, GLsizei h)
++A1 void glClear(GLbitfield mask)
++A1 void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
++A1 void glClearDepth(GLdouble d)
++A1 void glClearStencil(GLint s)
++A1 void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a)
++A1 void glDepthMask(GLboolean f)
++A1 void glDepthFunc(GLenum f)
++A1 void glEnable(GLenum cap)
++A1 void glDisable(GLenum cap)
++A1 void glStencilOp(GLenum a, GLenum b, GLenum c)
++A1 void glStencilMask(GLuint m)
++A1 void glStencilFunc(GLenum f, GLint r, GLuint m)
++A1 void glLineWidth(GLfloat w)
++A1 void glReadBuffer(GLenum b)
++A1 void glDrawBuffer(GLenum b)
++A1 void glDrawArrays(GLenum mode, GLint first, GLsizei count)
++A1 void glBindTexture(GLenum t, GLuint n)
++A1 void glTexParameteri(GLenum t, GLenum p, GLint v)
++A1 void glCopyTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h)
++A1 void glFlush(void)
++S1 void glFinish(void)
++S1 GLenum glGetError(void)
++S1 GLboolean glIsEnabled(GLenum cap)
++A0 void glActiveTexture(GLenum t)
++A0 void glAttachShader(GLuint p, GLuint s)
++A0 void glBeginQuery(GLenum t, GLuint id)
++A0 void glBindBuffer(GLenum t, GLuint b)
++A0 void glBindFramebuffer(GLenum t, GLuint f)
++A0 void glBindRenderbuffer(GLenum t, GLuint r)
++A0 void glBindVertexArray(GLuint a)
++A0 void glBlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
++A0 void glBlendEquationSeparate(GLenum a, GLenum b)
++A0 void glBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d)
++A0 void glBlitFramebuffer(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield mask, GLenum filter)
++A0 void glCompileShader(GLuint s)
++A0 void glCopyBufferSubData(GLenum r, GLenum w, GLintptr ro, GLintptr wo, GLsizeiptr size)
++A0 void glCopyImageSubData(GLuint sn, GLenum st, GLint sl, GLint sx, GLint sy, GLint sz, GLuint dn, GLenum dt, GLint dl, GLint dx, GLint dy, GLint dz, GLsizei w, GLsizei h, GLsizei d)
++A0 void glDeleteShader(GLuint s)
++A0 void glDeleteSync(GLsync s)
++A0 void glEnableVertexAttribArray(GLuint i)
++A0 void glEndQuery(GLenum t)
++A0 void glFramebufferRenderbuffer(GLenum t, GLenum a, GLenum rt, GLuint r)
++A0 void glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint tex, GLint level)
++A0 void glLinkProgram(GLuint p)
++A0 void glQueryCounter(GLuint id, GLenum t)
++A0 void glRenderbufferStorage(GLenum t, GLenum f, GLsizei w, GLsizei h)
++A0 void glTexBuffer(GLenum t, GLenum f, GLuint b)
++A0 void glTexStorage2D(GLenum t, GLsizei levels, GLenum f, GLsizei w, GLsizei h)
++A0 void glUniform1f(GLint l, GLfloat a)
++A0 void glUniform1i(GLint l, GLint a)
++A0 void glUniform2f(GLint l, GLfloat a, GLfloat b)
++A0 void glUniform2i(GLint l, GLint a, GLint b)
++A0 void glUniform3f(GLint l, GLfloat a, GLfloat b, GLfloat c)
++A0 void glUniform3i(GLint l, GLint a, GLint b, GLint c)
++A0 void glUniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d)
++A0 void glUniform4i(GLint l, GLint a, GLint b, GLint c, GLint d)
++A0 void glUseProgram(GLuint p)
++A0 void glVertexAttribPointer(GLuint i, GLint size, GLenum type, GLboolean norm, GLsizei stride, const void *offset)
++A0 void glWaitSync(GLsync s, GLbitfield flags, GLuint64 timeout)
++S0 GLenum glCheckFramebufferStatus(GLenum t)
++S0 GLuint glCreateProgram(void)
++S0 GLuint glCreateShader(GLenum t)
++S0 GLsync glFenceSync(GLenum c, GLbitfield flags)
++S0 GLenum glClientWaitSync(GLsync s, GLbitfield flags, GLuint64 timeout)
++"""
++
++# Hand-written calls: name -> signature (for the server's function pointers
++# and the client's lookup table).
++HAND = """
++1 void glPixelStorei(GLenum p, GLint v)
++1 void glGenTextures(GLsizei n, GLuint *out)
++1 void glDeleteTextures(GLsizei n, const GLuint *in)
++1 void glTexImage2D(GLenum t, GLint l, GLint inf, GLsizei w, GLsizei h, GLint border, GLenum f, GLenum type, const void *data)
++1 void glTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum type, const void *data)
++1 void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum type, void *out)
++1 void glGetTexImage(GLenum t, GLint l, GLenum f, GLenum type, void *out)
++1 void glGetIntegerv(GLenum p, GLint *out)
++1 void glGetBooleanv(GLenum p, GLboolean *out)
++1 const GLubyte *glGetString(GLenum n)
++0 void glGenBuffers(GLsizei n, GLuint *out)
++0 void glGenFramebuffers(GLsizei n, GLuint *out)
++0 void glGenRenderbuffers(GLsizei n, GLuint *out)
++0 void glGenVertexArrays(GLsizei n, GLuint *out)
++0 void glGenQueries(GLsizei n, GLuint *out)
++0 void glDeleteFramebuffers(GLsizei n, const GLuint *in)
++0 void glDeleteRenderbuffers(GLsizei n, const GLuint *in)
++0 void glDeleteQueries(GLsizei n, const GLuint *in)
++0 void glBufferData(GLenum t, GLsizeiptr size, const void *data, GLenum usage)
++0 void glShaderSource(GLuint s, GLsizei count, const char *const *strings, const GLint *lengths)
++0 void glGetShaderiv(GLuint s, GLenum p, GLint *out)
++0 void glGetProgramiv(GLuint s, GLenum p, GLint *out)
++0 void glGetQueryObjectiv(GLuint s, GLenum p, GLint *out)
++0 void glGetQueryObjectui64v(GLuint s, GLenum p, GLuint64 *out)
++0 void glGetShaderInfoLog(GLuint s, GLsizei cap, GLsizei *len, char *out)
++0 void glGetProgramInfoLog(GLuint s, GLsizei cap, GLsizei *len, char *out)
++0 void glUniform4fv(GLint l, GLsizei count, const GLfloat *v)
++0 void glClearBufferuiv(GLenum b, GLint db, const GLuint *v)
++0 GLint glGetUniformLocation(GLuint p, const char *name)
++0 void glBindFragDataLocationIndexed(GLuint p, GLuint color, GLuint index, const char *name)
++"""
++
++LINE = re.compile(r'(\w+)\s+(.+?)\s*\b(gl\w+)\((.*)\)$')
++
++
++def parse(line):
++    m = LINE.match(line.strip())
++    tag, ret, name, args = m.groups()
++    ret = ret.strip()
++    params = []
++    if args.strip() != 'void':
++        for a in args.split(','):
++            a = a.strip()
++            i = max(a.rfind(' '), a.rfind('*'))
++            params.append((a[:i + 1].strip(), a[i + 1:].strip()))
++    return tag, ret, name, params
++
++
++def put(t, n, i):
++    if t == 'GLfloat':
++        return f'{{ float f_ = {n}; uint32_t u_; memcpy(&u_, &f_, 4); q_[{i}] = u_; }}'
++    if t == 'GLdouble':
++        return f'{{ double d_ = {n}; memcpy(&q_[{i}], &d_, 8); }}'
++    if '*' in t or t == 'GLsync':
++        return f'q_[{i}] = (uint64_t)(uintptr_t){n};'
++    return f'q_[{i}] = (uint64_t)(int64_t){n};'
++
++
++def get(t, i):
++    if t == 'GLfloat':
++        return f'glr_f(a[{i}])'
++    if t == 'GLdouble':
++        return f'glr_d(a[{i}])'
++    if '*' in t or t == 'GLsync':
++        return f'({t})(uintptr_t)a[{i}]'
++    return f'({t})(int64_t)a[{i}]'
++
++
++def main():
++    gen = [parse(l) for l in SPEC.strip().splitlines()]
++    hand = [parse(l) for l in HAND.strip().splitlines()]
++    o = ['/* Generated by gl_remote_gen.py. Do not edit. */', '']
++    o.append('#ifdef GLR_OPCODES')
++    for k, (_, _, name, _) in enumerate(gen):
++        o.append(f'#define GLR_OP_{name} {k + 1}')
++    o.append(f'#define GLR_OP_GEN_END {len(gen) + 1}')
++    o.append('#endif')
++    o.append('')
++    # Names every call is redirected to (gl_remote.h).
++    o.append('#ifdef GLR_REDIRECT')
++    for tag, _, name, _ in gen + hand:
++        if tag.endswith('1'):
++            o.append(f'#define {name} glr_{name}')
++    o.append('#endif')
++    o.append('')
++    o.append('#ifdef GLR_PROTOTYPES')
++    for tag, ret, name, params in gen + hand:
++        ps = ', '.join(f'{t} {n}' for t, n in params) or 'void'
++        o.append(f'{ret} APIENTRY glr_{name}({ps});')
++    o.append('#endif')
++    o.append('')
++    o.append('#ifdef GLR_CLIENT')
++    for tag, ret, name, params in gen:
++        ps = ', '.join(f'{t} {n}' for t, n in params) or 'void'
++        call = ', '.join(n for _, n in params)
++        o.append(f'{ret} APIENTRY glr_{name}({ps}) {{')
++        if tag.endswith('1'):
++            if ret == 'void':
++                o.append(f'    if (!glr_remote) {{ {name}({call}); return; }}')
++            else:
++                o.append(f'    if (!glr_remote) return {name}({call});')
++        o.append(f'    uint64_t *q_ = glr_begin(GLR_OP_{name}, {len(params)}u, 0);')
++        for i, (t, n) in enumerate(params):
++            o.append('    ' + put(t, n, i))
++        if tag[0] == 'S':
++            if ret == 'void':
++                o.append('    (void)glr_call();')
++            else:
++                cast = f'({ret})(uintptr_t)' if ret == 'GLsync' else f'({ret})'
++                o.append(f'    return {cast}glr_call();')
++        else:
++            o.append('    glr_send();')
++        o.append('}')
++    o.append('static const struct { const char *name; void *fn; } glr_table[] = {')
++    for tag, _, name, _ in gen + hand:
++        o.append(f'    {{"{name}", (void *)glr_{name}}},')
++    o.append('};')
++    o.append('#endif')
++    o.append('')
++    o.append('#ifdef GLR_SERVER')
++    for tag, ret, name, params in gen + hand:
++        ps = ', '.join(t for t, _ in params) or 'void'
++        o.append(f'static {ret} (APIENTRY *r_{name})({ps});')
++    o.append('static const struct { const char *name; void **fn; } glr_load_table[] = {')
++    for tag, _, name, _ in gen + hand:
++        o.append(f'    {{"{name}", (void **)&r_{name}}},')
++    o.append('};')
++    o.append('static int glr_exec_generated(uint32_t op, const uint64_t *a, uint64_t *answer) {')
++    o.append('    switch (op) {')
++    for tag, ret, name, params in gen:
++        call = ', '.join(get(t, i) for i, (t, _) in enumerate(params))
++        if ret == 'void':
++            o.append(f'    case GLR_OP_{name}: r_{name}({call}); return 1;')
++        elif ret == 'GLsync':
++            o.append(f'    case GLR_OP_{name}: *answer = (uint64_t)(uintptr_t)r_{name}({call}); return 1;')
++        else:
++            o.append(f'    case GLR_OP_{name}: *answer = (uint64_t)r_{name}({call}); return 1;')
++    o.append('    default: return 0;')
++    o.append('    }')
++    o.append('}')
++    o.append('#endif')
++    open('gl_remote_gen.inc', 'w', newline='\n').write('\n'.join(o) + '\n')
++    print(len(gen), 'generated,', len(hand), 'by hand')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/runtime/src/gl_remote_proto.h b/runtime/src/gl_remote_proto.h
+new file mode 100644
+index 0000000..8e0c56a
+--- /dev/null
++++ b/runtime/src/gl_remote_proto.h
+@@ -0,0 +1,108 @@
++/* gl_remote_proto.h - what gl_remote.c (the game process) and
++ * gl_remote_server.c (the process that owns the GPU) share. Windows only.
++ *
++ * One channel per OpenGL context: a shared section holding a GlrChan, a ring
++ * of commands and an answer area. The game thread that has the context
++ * current writes commands; one thread of the server, which has the real
++ * context current, runs them in order. A command is a 64-bit header
++ * (operation, argument count, total length in 8-byte words), its arguments as
++ * 64-bit words, then any data. A call that returns something waits until the
++ * server has run it (head reaches tail) and reads GlrChan.answer or the
++ * answer area. Channel 0 carries no OpenGL: it creates the others. */
++#ifndef PSX_GL_REMOTE_PROTO_H
++#define PSX_GL_REMOTE_PROTO_H
++
++#include <stdatomic.h>
++#include <stdint.h>
++
++#define GLR_MAX_CHAN     8
++#define GLR_HEAD_BYTES   4096u
++#define GLR_RING_BYTES   (96u << 20)
++#define GLR_ANSWER_BYTES (48u << 20)
++#define GLR_CTL_RING     (1u << 16)
++#define GLR_CTL_ANSWER   (1u << 16)
++
++typedef struct GlrChan {
++    _Atomic uint64_t head;             /* next byte the server reads */
++    _Atomic uint64_t tail;             /* next byte the game writes */
++    _Atomic uint32_t server_sleeping;
++    _Atomic uint32_t client_waiting;
++    uint64_t answer;
++    uint32_t answer_bytes;
++    uint32_t ring_bytes;
++} GlrChan;
++
++#define GLR_HDR(op, nargs, words) ((uint64_t)(op) | ((uint64_t)(nargs) << 16) | ((uint64_t)(words) << 32))
++#define GLR_HDR_OP(h)    ((uint32_t)((h) & 0xffffu))
++#define GLR_HDR_NARGS(h) ((uint32_t)(((h) >> 16) & 0xffffu))
++#define GLR_HDR_WORDS(h) ((uint32_t)((h) >> 32))
++
++#define GLR_OPCODES
++#include "gl_remote_gen.inc"
++#undef GLR_OPCODES
++
++enum {
++    GLR_OP_WRAP = 0,                   /* the ring continues at its start */
++    GLR_H_FIRST = 512,
++    GLR_H_PIXELSTORE = GLR_H_FIRST,    /* pname, value */
++    GLR_H_GEN,                         /* kind, n -> n names in the answer area */
++    GLR_H_DELETE,                      /* kind, n; data: n names */
++    GLR_H_TEXIMAGE,                    /* 8 args, has_data; data */
++    GLR_H_TEXSUBIMAGE,                 /* 8 args; data */
++    GLR_H_READPIXELS,                  /* x, y, w, h, format, type -> pixels */
++    GLR_H_GETTEXIMAGE,                 /* target, level, format, type, bytes a pixel, pack alignment -> pixels */
++    GLR_H_GETINTEGERV,                 /* pname -> 16 ints */
++    GLR_H_GETBOOLEANV,                 /* pname -> 16 bytes */
++    GLR_H_GETSTRING,                   /* name -> text */
++    GLR_H_BUFFERDATA,                  /* target, size, usage, has_data; data */
++    GLR_H_SHADERSOURCE,                /* shader; data: text */
++    GLR_H_GETIV,                       /* kind, id, pname -> answer */
++    GLR_H_GETQUERY64,                  /* id, pname -> answer */
++    GLR_H_INFOLOG,                     /* kind, id, capacity -> text */
++    GLR_H_UNIFORM4FV,                  /* location, count; data */
++    GLR_H_CLEARBUFFERUIV,              /* buffer, drawbuffer; data: 4 words */
++    GLR_H_UNIFORMLOCATION,             /* program; data: name -> answer */
++    GLR_H_BINDFRAGDATA,                /* program, color, index; data: name */
++    GLR_H_ATTACH,                      /* the game's window: draw into it from now on */
++    GLR_H_SWAP,
++    GLR_H_SWAPINTERVAL,                /* interval */
++    GLR_H_EXTENSION,                   /* data: name -> answer */
++    GLR_C_NEW_CHANNEL = 1024,          /* channel 0: index, share index or -1 -> answer 1 */
++    GLR_C_QUIT
++};
++/* GLR_H_GEN / GLR_H_DELETE kinds. */
++enum { GLR_K_TEXTURE, GLR_K_BUFFER, GLR_K_FRAMEBUFFER, GLR_K_RENDERBUFFER, GLR_K_VERTEXARRAY, GLR_K_QUERY };
++/* GLR_H_GETIV / GLR_H_INFOLOG kinds. */
++enum { GLR_K_SHADER, GLR_K_PROGRAM, GLR_K_QUERYOBJECT };
++
++static inline float glr_f(uint64_t w) { uint32_t u = (uint32_t)w; float f; __builtin_memcpy(&f, &u, 4); return f; }
++static inline double glr_d(uint64_t w) { double d; __builtin_memcpy(&d, &w, 8); return d; }
++
++/* Bytes of an image as OpenGL packs or unpacks it; 0 for a format this file
++ * does not know. row_length 0 means the width. */
++static inline uint64_t glr_image_bytes(int w, int h, unsigned format, unsigned type, int alignment, int row_length, int *pixel) {
++    int comps, bpp;
++    switch (format) {
++    case 0x1903: case 0x8D94: case 0x1902: case 0x1901: comps = 1; break;   /* RED, RED_INTEGER, DEPTH, STENCIL */
++    case 0x8227: case 0x8228: comps = 2; break;                             /* RG, RG_INTEGER */
++    case 0x1907: case 0x80E0: case 0x8D98: comps = 3; break;                /* RGB, BGR, RGB_INTEGER */
++    case 0x1908: case 0x80E1: case 0x8D99: comps = 4; break;                /* RGBA, BGRA, RGBA_INTEGER */
++    default: return 0;
++    }
++    switch (type) {
++    case 0x1400: case 0x1401: bpp = comps; break;                           /* (UNSIGNED_)BYTE */
++    case 0x1402: case 0x1403: case 0x140B: bpp = comps * 2; break;          /* (UNSIGNED_)SHORT, HALF_FLOAT */
++    case 0x1404: case 0x1405: case 0x1406: bpp = comps * 4; break;          /* (UNSIGNED_)INT, FLOAT */
++    case 0x8C3E: case 0x8368: case 0x84FA: bpp = 4; break;                  /* 5_9_9_9_REV, 2_10_10_10_REV, 24_8 */
++    case 0x8033: case 0x8034: case 0x8363: case 0x8365: case 0x8366: bpp = 2; break;   /* packed 16-bit */
++    default: return 0;
++    }
++    if (pixel) *pixel = bpp;
++    if (w <= 0 || h <= 0) return 0;
++    if (alignment <= 0) alignment = 4;
++    const uint64_t row = (uint64_t)(row_length > 0 ? row_length : w) * (uint64_t)bpp;
++    const uint64_t stride = (row + (uint64_t)alignment - 1u) / (uint64_t)alignment * (uint64_t)alignment;
++    return stride * (uint64_t)(h - 1) + (uint64_t)w * (uint64_t)bpp;
++}
++
++#endif
+diff --git a/runtime/src/gl_remote_server.c b/runtime/src/gl_remote_server.c
+new file mode 100644
+index 0000000..d2b4fc6
+--- /dev/null
++++ b/runtime/src/gl_remote_server.c
+@@ -0,0 +1,460 @@
++/* gl_remote_server.c - psx-gl-server.exe: the process that owns the GPU when
++ * the game runs with PSX_GL_REMOTE=1. See gl_remote.h and gl_remote_proto.h.
++ *
++ * Started by the game with the game's process id. The main thread owns every
++ * window and answers channel 0; each OpenGL context has a thread that runs
++ * its channel's commands. The picture goes to a disabled child window of the
++ * game's window, so input still reaches the game.
++ *
++ * PSX_GL_REMOTE_OPENGL=<path to an opengl32.dll> loads that OpenGL instead
++ * of the system's (Mesa's, to draw through Direct3D 12). */
++#define _WIN32_WINNT 0x0A00
++#include <windows.h>
++#include <GL/gl.h>
++#include <GL/glext.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "gl_remote_proto.h"
++
++#define GLR_SERVER
++#include "gl_remote_gen.inc"
++#undef GLR_SERVER
++
++typedef struct Chan {
++    int      k;
++    GlrChan *ch;
++    uint8_t *ring, *answer;
++    HANDLE   ev_cmd, ev_answer;
++    HWND     hidden, child, parent;
++    HDC      dc_hidden, dc;
++    HGLRC    rc;
++    int      w, h, interval;
++} Chan;
++
++static Chan   s_chan[GLR_MAX_CHAN];
++static DWORD  s_game_pid;
++static HANDLE s_game;
++static HWND   s_ctl_wnd;
++static int    s_pixel_format;
++static PIXELFORMATDESCRIPTOR s_pfd;
++static CRITICAL_SECTION s_load_lock;
++static int    s_loaded;
++static int    s_custom_gl;
++
++/* The window-system half of OpenGL, from whichever opengl32.dll is loaded. */
++static HMODULE s_gl;
++static HGLRC (WINAPI *w_CreateContext)(HDC);
++static BOOL  (WINAPI *w_DeleteContext)(HGLRC);
++static BOOL  (WINAPI *w_MakeCurrent)(HDC, HGLRC);
++static PROC  (WINAPI *w_GetProcAddress)(LPCSTR);
++static int   (WINAPI *w_ChoosePixelFormat)(HDC, const PIXELFORMATDESCRIPTOR *);
++static BOOL  (WINAPI *w_SetPixelFormat)(HDC, int, const PIXELFORMATDESCRIPTOR *);
++static BOOL  (WINAPI *w_SwapBuffers)(HDC);
++static HGLRC (WINAPI *w_CreateContextAttribs)(HDC, HGLRC, const int *);
++static BOOL  (WINAPI *w_SwapInterval)(int);
++static void  (APIENTRY *r_glGetTexLevelParameteriv)(GLenum, GLint, GLenum, GLint *);
++static const GLubyte *(APIENTRY *r_glGetStringi)(GLenum, GLuint);
++
++static void say(const char *fmt, ...) {
++    va_list ap;
++    va_start(ap, fmt);
++    fprintf(stderr, "psx-gl-server: ");
++    vfprintf(stderr, fmt, ap);
++    fprintf(stderr, "\n");
++    fflush(stderr);
++    va_end(ap);
++}
++static void fatal(const char *what) {
++    say("%s (error %lu)", what, (unsigned long)GetLastError());
++    ExitProcess(4);
++}
++
++static void *gl_proc(const char *name) {
++    void *p = (void *)w_GetProcAddress(name);
++    if (p == NULL || p == (void *)1 || p == (void *)2 || p == (void *)3 || p == (void *)-1) p = (void *)GetProcAddress(s_gl, name);
++    return p;
++}
++/* With a context current. */
++static void load_gl(void) {
++    EnterCriticalSection(&s_load_lock);
++    if (!s_loaded) {
++        for (size_t i = 0; i < sizeof glr_load_table / sizeof glr_load_table[0]; i++) {
++            *glr_load_table[i].fn = gl_proc(glr_load_table[i].name);
++            if (!*glr_load_table[i].fn) say("this OpenGL has no %s", glr_load_table[i].name);
++        }
++        r_glGetTexLevelParameteriv = gl_proc("glGetTexLevelParameteriv");
++        r_glGetStringi = gl_proc("glGetStringi");
++        say("%s, %s", (const char *)r_glGetString(GL_RENDERER), (const char *)r_glGetString(GL_VERSION));
++        s_loaded = 1;
++    }
++    LeaveCriticalSection(&s_load_lock);
++}
++
++/* What a channel was running, for the report of a crash. */
++static _Atomic uint32_t s_last_op[GLR_MAX_CHAN];
++static const uint64_t *volatile s_last_args[GLR_MAX_CHAN];
++static void say_running(void);
++static void say_running(void) {
++    for (int k = 1; k < GLR_MAX_CHAN; k++) {
++        const uint64_t *a = s_last_args[k];
++        if (s_chan[k].ch && a)
++            say("  context %d: command %u (%llx %llx %llx %llx %llx %llx %llx %llx %llx)", k, (unsigned)atomic_load(&s_last_op[k]),
++                (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)a[4],
++                (unsigned long long)a[5], (unsigned long long)a[6], (unsigned long long)a[7], (unsigned long long)a[8]);
++    }
++}
++static LONG WINAPI crashed(EXCEPTION_POINTERS *e) {
++    char module[MAX_PATH] = "?";
++    HMODULE m = NULL;
++    void *at = e->ExceptionRecord->ExceptionAddress;
++    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)at, &m))
++        GetModuleFileNameA(m, module, sizeof module);
++    say("exception %08lx at %s+0x%llx; commands running:", (unsigned long)e->ExceptionRecord->ExceptionCode, module,
++        (unsigned long long)((uintptr_t)at - (uintptr_t)m));
++    say_running();
++    return EXCEPTION_EXECUTE_HANDLER;
++}
++static void at_exit(void) {
++    if (WaitForSingleObject(s_game, 0) != WAIT_OBJECT_0) {
++        say("exit() was called while the game runs; commands running:");
++        void *frames[40];
++        const USHORT n = CaptureStackBackTrace(0, 40, frames, NULL);
++        for (USHORT i = 0; i < n; i++) {
++            char module[MAX_PATH] = "?";
++            HMODULE m = NULL;
++            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)frames[i], &m))
++                GetModuleFileNameA(m, module, sizeof module);
++            const char *base = strrchr(module, '\\');
++            say("  from %s+0x%llx", base ? base + 1 : module, (unsigned long long)((uintptr_t)frames[i] - (uintptr_t)m));
++        }
++        say_running();
++    }
++}
++
++/* ---- windows (main thread) ----------------------------------------------- */
++
++#define WM_GLR_CHILD (WM_APP + 1)   /* wParam: channel; lParam: the game's window -> the child window */
++
++static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
++    if (m == WM_ERASEBKGND) return 1;
++    if (m == WM_GLR_CHILD && h == s_ctl_wnd) {
++        Chan *c = &s_chan[w];
++        RECT r = {0, 0, 0, 0};
++        GetClientRect((HWND)l, &r);
++        HWND child = CreateWindowExA(WS_EX_NOPARENTNOTIFY | WS_EX_NOACTIVATE, "psxglr", "", WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS | WS_VISIBLE,
++                                     0, 0, r.right, r.bottom, (HWND)l, NULL, GetModuleHandleA(NULL), NULL);
++        if (!child) { say("no child window in the game's window (error %lu)", (unsigned long)GetLastError()); return 0; }
++        HDC dc = GetDC(child);
++        if (!w_SetPixelFormat(dc, s_pixel_format, &s_pfd)) say("the child window refused the pixel format");
++        c->w = r.right;
++        c->h = r.bottom;
++        c->dc = dc;
++        c->parent = (HWND)l;
++        return (LRESULT)child;
++    }
++    return DefWindowProcA(h, m, w, l);
++}
++
++static HWND hidden_window(void) {
++    return CreateWindowExA(0, "psxglr", "", WS_POPUP, 0, 0, 16, 16, NULL, NULL, GetModuleHandleA(NULL), NULL);
++}
++
++static void init_windows(void) {
++    WNDCLASSA wc;
++    memset(&wc, 0, sizeof wc);
++    wc.style = CS_OWNDC;
++    wc.lpfnWndProc = wndproc;
++    wc.hInstance = GetModuleHandleA(NULL);
++    wc.lpszClassName = "psxglr";
++    if (!RegisterClassA(&wc)) fatal("no window class");
++    s_ctl_wnd = CreateWindowExA(0, "psxglr", "", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
++    if (!s_ctl_wnd) fatal("no control window");
++
++    /* A first context, only to reach the functions that make the real ones. */
++    HWND w = hidden_window();
++    HDC dc = w ? GetDC(w) : NULL;
++    if (!dc) fatal("no window");
++    memset(&s_pfd, 0, sizeof s_pfd);
++    s_pfd.nSize = sizeof s_pfd;
++    s_pfd.nVersion = 1;
++    s_pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
++    s_pfd.iPixelType = PFD_TYPE_RGBA;
++    s_pfd.cColorBits = 32;
++    s_pfd.cDepthBits = 24;
++    s_pfd.cStencilBits = 8;
++    s_pixel_format = w_ChoosePixelFormat(dc, &s_pfd);
++    if (!s_pixel_format || !w_SetPixelFormat(dc, s_pixel_format, &s_pfd)) fatal("no pixel format");
++    HGLRC rc = w_CreateContext(dc);
++    if (!rc || !w_MakeCurrent(dc, rc)) fatal("no OpenGL context");
++    w_CreateContextAttribs = (void *)w_GetProcAddress("wglCreateContextAttribsARB");
++    w_SwapInterval = (void *)w_GetProcAddress("wglSwapIntervalEXT");
++    w_MakeCurrent(NULL, NULL);
++    w_DeleteContext(rc);
++    ReleaseDC(w, dc);
++    DestroyWindow(w);
++    if (!w_CreateContextAttribs) fatal("this OpenGL cannot make a core context");
++}
++
++/* ---- running a channel --------------------------------------------------- */
++
++static void fit_child(Chan *c) {
++    RECT r;
++    if (!c->child || !GetClientRect(c->parent, &r)) return;
++    if (r.right == c->w && r.bottom == c->h) return;
++    c->w = r.right;
++    c->h = r.bottom;
++    SetWindowPos(c->child, NULL, 0, 0, r.right, r.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
++}
++
++static void exec_hand(Chan *c, uint32_t op, const uint64_t *a, uint32_t nargs) {
++    const void *data = a + nargs;
++    uint64_t *answer = &c->ch->answer;
++    switch (op) {
++    case GLR_H_PIXELSTORE: r_glPixelStorei((GLenum)a[0], (GLint)(int64_t)a[1]); break;
++    case GLR_H_GEN: {
++        const GLsizei n = (GLsizei)a[1];
++        GLuint *out = (GLuint *)c->answer;
++        if ((uint64_t)n * 4u > GLR_ANSWER_BYTES) break;
++        switch ((int)a[0]) {
++        case GLR_K_TEXTURE: r_glGenTextures(n, out); break;
++        case GLR_K_BUFFER: r_glGenBuffers(n, out); break;
++        case GLR_K_FRAMEBUFFER: r_glGenFramebuffers(n, out); break;
++        case GLR_K_RENDERBUFFER: r_glGenRenderbuffers(n, out); break;
++        case GLR_K_VERTEXARRAY: r_glGenVertexArrays(n, out); break;
++        case GLR_K_QUERY: r_glGenQueries(n, out); break;
++        }
++        break;
++    }
++    case GLR_H_DELETE: {
++        const GLsizei n = (GLsizei)a[1];
++        switch ((int)a[0]) {
++        case GLR_K_TEXTURE: r_glDeleteTextures(n, data); break;
++        case GLR_K_FRAMEBUFFER: r_glDeleteFramebuffers(n, data); break;
++        case GLR_K_RENDERBUFFER: r_glDeleteRenderbuffers(n, data); break;
++        case GLR_K_QUERY: r_glDeleteQueries(n, data); break;
++        }
++        break;
++    }
++    case GLR_H_TEXIMAGE:
++        r_glTexImage2D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLsizei)a[3], (GLsizei)a[4], (GLint)a[5], (GLenum)a[6], (GLenum)a[7], a[8] ? data : NULL);
++        break;
++    case GLR_H_TEXSUBIMAGE:
++        r_glTexSubImage2D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4], (GLsizei)a[5], (GLenum)a[6], (GLenum)a[7], data);
++        break;
++    case GLR_H_READPIXELS:
++        r_glReadPixels((GLint)a[0], (GLint)a[1], (GLsizei)a[2], (GLsizei)a[3], (GLenum)a[4], (GLenum)a[5], c->answer);
++        break;
++    case GLR_H_GETTEXIMAGE: {
++        GLint w = 0, h = 0;
++        r_glGetTexLevelParameteriv((GLenum)a[0], (GLint)a[1], 0x1000, &w);
++        r_glGetTexLevelParameteriv((GLenum)a[0], (GLint)a[1], 0x1001, &h);
++        const uint64_t n = glr_image_bytes(w, h, (unsigned)a[2], (unsigned)a[3], (int)a[5], 0, NULL);
++        c->ch->answer_bytes = 0;
++        if (!n || n > GLR_ANSWER_BYTES) break;
++        r_glGetTexImage((GLenum)a[0], (GLint)a[1], (GLenum)a[2], (GLenum)a[3], c->answer);
++        c->ch->answer_bytes = (uint32_t)n;
++        break;
++    }
++    case GLR_H_GETINTEGERV: memset(c->answer, 0, 64); r_glGetIntegerv((GLenum)a[0], (GLint *)c->answer); break;
++    case GLR_H_GETBOOLEANV: memset(c->answer, 0, 16); r_glGetBooleanv((GLenum)a[0], (GLboolean *)c->answer); break;
++    case GLR_H_GETSTRING: {
++        const char *s = (const char *)r_glGetString((GLenum)a[0]);
++        *answer = s ? 1u : 0u;
++        if (s) snprintf((char *)c->answer, GLR_ANSWER_BYTES, "%s", s);
++        break;
++    }
++    case GLR_H_BUFFERDATA: r_glBufferData((GLenum)a[0], (GLsizeiptr)a[1], a[3] ? data : NULL, (GLenum)a[2]); break;
++    case GLR_H_SHADERSOURCE: {
++        const char *s = (const char *)data;
++        r_glShaderSource((GLuint)a[0], 1, &s, NULL);
++        break;
++    }
++    case GLR_H_GETIV: {
++        GLint v = 0;
++        if (a[0] == GLR_K_SHADER) r_glGetShaderiv((GLuint)a[1], (GLenum)a[2], &v);
++        else if (a[0] == GLR_K_PROGRAM) r_glGetProgramiv((GLuint)a[1], (GLenum)a[2], &v);
++        else r_glGetQueryObjectiv((GLuint)a[1], (GLenum)a[2], &v);
++        *answer = (uint64_t)(int64_t)v;
++        break;
++    }
++    case GLR_H_GETQUERY64: {
++        GLuint64 v = 0;
++        r_glGetQueryObjectui64v((GLuint)a[0], (GLenum)a[1], &v);
++        *answer = v;
++        break;
++    }
++    case GLR_H_INFOLOG: {
++        GLsizei len = 0, cap = (GLsizei)a[2];
++        if ((uint64_t)cap > GLR_ANSWER_BYTES) cap = (GLsizei)GLR_ANSWER_BYTES;
++        c->answer[0] = 0;
++        if (a[0] == GLR_K_SHADER) r_glGetShaderInfoLog((GLuint)a[1], cap, &len, (char *)c->answer);
++        else r_glGetProgramInfoLog((GLuint)a[1], cap, &len, (char *)c->answer);
++        *answer = (uint64_t)len;
++        break;
++    }
++    case GLR_H_UNIFORM4FV: r_glUniform4fv((GLint)(int64_t)a[0], (GLsizei)a[1], data); break;
++    case GLR_H_CLEARBUFFERUIV: r_glClearBufferuiv((GLenum)a[0], (GLint)(int64_t)a[1], data); break;
++    case GLR_H_UNIFORMLOCATION: *answer = (uint64_t)(int64_t)r_glGetUniformLocation((GLuint)a[0], data); break;
++    case GLR_H_BINDFRAGDATA: r_glBindFragDataLocationIndexed((GLuint)a[0], (GLuint)a[1], (GLuint)a[2], data); break;
++    case GLR_H_ATTACH: {
++        const HWND parent = (HWND)(uintptr_t)a[0];
++        const HWND child = (HWND)SendMessageA(s_ctl_wnd, WM_GLR_CHILD, (WPARAM)c->k, (LPARAM)parent);
++        *answer = child ? 1u : 0u;
++        if (!child) break;
++        if (c->child) { w_MakeCurrent(c->dc_hidden, c->rc); PostMessageA(c->child, WM_CLOSE, 0, 0); }
++        c->child = child;
++        if (!w_MakeCurrent(c->dc, c->rc)) say("the context does not take the game's window (error %lu)", (unsigned long)GetLastError());
++        if (w_SwapInterval) w_SwapInterval(c->interval);
++        break;
++    }
++    case GLR_H_SWAP:
++        if (c->child) { w_SwapBuffers(c->dc); fit_child(c); }
++        break;
++    case GLR_H_SWAPINTERVAL:
++        c->interval = (int)(int64_t)a[0];
++        *answer = w_SwapInterval && w_SwapInterval(c->interval) ? 1u : 0u;
++        break;
++    case GLR_H_EXTENSION: {
++        GLint n = 0;
++        *answer = 0;
++        r_glGetIntegerv(0x821D, &n);
++        for (GLint i = 0; i < n && r_glGetStringi; i++) {
++            const char *e = (const char *)r_glGetStringi(GL_EXTENSIONS, (GLuint)i);
++            if (e && !strcmp(e, (const char *)data)) { *answer = 1; break; }
++        }
++        break;
++    }
++    default: say("unknown command %u", op); break;
++    }
++}
++
++/* The next command of a channel, or NULL when there is none. */
++static const uint64_t *next_command(Chan *c, uint64_t *head) {
++    for (;;) {
++        if (*head == atomic_load(&c->ch->tail)) return NULL;
++        const uint64_t *p = (const uint64_t *)(c->ring + *head);
++        if (GLR_HDR_OP(p[0]) != GLR_OP_WRAP) return p;
++        *head = 0;
++        atomic_store(&c->ch->head, 0);
++    }
++}
++static void done_command(Chan *c, uint64_t *head, const uint64_t *p) {
++    *head += (uint64_t)GLR_HDR_WORDS(p[0]) * 8u;
++    atomic_store(&c->ch->head, *head);
++    if (atomic_load(&c->ch->client_waiting)) SetEvent(c->ev_answer);
++}
++
++static DWORD WINAPI chan_thread(void *arg) {
++    Chan *c = (Chan *)arg;
++    uint64_t head = 0;
++    if (!w_MakeCurrent(c->dc_hidden, c->rc)) fatal("a context could not be made current");
++    load_gl();
++    for (;;) {
++        const uint64_t *p = next_command(c, &head);
++        if (!p) {
++            for (int spin = 0; spin < 4000 && !p; spin++) { YieldProcessor(); p = next_command(c, &head); }
++            if (!p) {
++                atomic_store(&c->ch->server_sleeping, 1u);
++                p = next_command(c, &head);
++                if (!p) WaitForSingleObject(c->ev_cmd, 100);
++                atomic_store(&c->ch->server_sleeping, 0u);
++                continue;
++            }
++        }
++        const uint32_t op = GLR_HDR_OP(p[0]), nargs = GLR_HDR_NARGS(p[0]);
++        atomic_store_explicit(&s_last_op[c->k], op, memory_order_relaxed);
++        s_last_args[c->k] = p + 1;
++        if (op >= GLR_H_FIRST) exec_hand(c, op, p + 1, nargs);
++        else if (!glr_exec_generated(op, p + 1, &c->ch->answer)) say("unknown command %u", op);
++        done_command(c, &head, p);
++    }
++    return 0;
++}
++
++static void open_channel(Chan *c, int k) {
++    char name[96];
++    snprintf(name, sizeof name, "Local\\psxglr-%lu-%d", (unsigned long)s_game_pid, k);
++    HANDLE map = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, name);
++    uint8_t *base = map ? (uint8_t *)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
++    if (!base) fatal("a channel's memory is missing");
++    c->k = k;
++    c->ch = (GlrChan *)base;
++    c->ring = base + GLR_HEAD_BYTES;
++    c->answer = c->ring + c->ch->ring_bytes;
++    snprintf(name, sizeof name, "Local\\psxglr-%lu-%d-c", (unsigned long)s_game_pid, k);
++    c->ev_cmd = OpenEventA(EVENT_ALL_ACCESS, FALSE, name);
++    snprintf(name, sizeof name, "Local\\psxglr-%lu-%d-a", (unsigned long)s_game_pid, k);
++    c->ev_answer = OpenEventA(EVENT_ALL_ACCESS, FALSE, name);
++    if (!c->ev_cmd || !c->ev_answer) fatal("a channel's events are missing");
++}
++
++static uint64_t new_channel(int k, int share) {
++    static const int attribs[] = {0x2091 /* MAJOR */, 3, 0x2092 /* MINOR */, 3, 0x9126 /* PROFILE_MASK */, 1 /* CORE */, 0};
++    if (k <= 0 || k >= GLR_MAX_CHAN || s_chan[k].ch) return 0;
++    Chan *c = &s_chan[k];
++    open_channel(c, k);
++    c->interval = 1;
++    c->hidden = hidden_window();
++    c->dc_hidden = c->hidden ? GetDC(c->hidden) : NULL;
++    if (!c->dc_hidden || !w_SetPixelFormat(c->dc_hidden, s_pixel_format, &s_pfd)) { say("no window for a context"); return 0; }
++    c->rc = w_CreateContextAttribs(c->dc_hidden, share > 0 && share < GLR_MAX_CHAN ? s_chan[share].rc : NULL, attribs);
++    if (!c->rc) { say("no core 3.3 context (error %lu)", (unsigned long)GetLastError()); return 0; }
++    if (!CreateThread(NULL, 0, chan_thread, c, 0, NULL)) return 0;
++    return 1;
++}
++
++int main(int argc, char **argv) {
++    if (argc < 2) { fprintf(stderr, "psx-gl-server is started by the game\n"); return 2; }
++    s_game_pid = (DWORD)strtoul(argv[1], NULL, 10);
++    s_game = OpenProcess(SYNCHRONIZE, FALSE, s_game_pid);
++    if (!s_game) fatal("the game process is not there");
++    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
++    InitializeCriticalSection(&s_load_lock);
++    SetUnhandledExceptionFilter(crashed);
++    atexit(at_exit);
++
++    const char *dll = getenv("PSX_GL_REMOTE_OPENGL");
++    s_custom_gl = dll && dll[0];
++    s_gl = s_custom_gl ? LoadLibraryExA(dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH) : LoadLibraryA("opengl32.dll");
++    if (!s_gl) fatal("no opengl32.dll");
++    w_CreateContext = (void *)GetProcAddress(s_gl, "wglCreateContext");
++    w_DeleteContext = (void *)GetProcAddress(s_gl, "wglDeleteContext");
++    w_MakeCurrent = (void *)GetProcAddress(s_gl, "wglMakeCurrent");
++    w_GetProcAddress = (void *)GetProcAddress(s_gl, "wglGetProcAddress");
++    if (s_custom_gl) {
++        w_ChoosePixelFormat = (void *)GetProcAddress(s_gl, "wglChoosePixelFormat");
++        w_SetPixelFormat = (void *)GetProcAddress(s_gl, "wglSetPixelFormat");
++        w_SwapBuffers = (void *)GetProcAddress(s_gl, "wglSwapBuffers");
++    } else {
++        w_ChoosePixelFormat = ChoosePixelFormat;
++        w_SetPixelFormat = SetPixelFormat;
++        w_SwapBuffers = SwapBuffers;
++    }
++    if (!w_CreateContext || !w_DeleteContext || !w_MakeCurrent || !w_GetProcAddress || !w_ChoosePixelFormat || !w_SetPixelFormat || !w_SwapBuffers)
++        fatal("this opengl32.dll lacks the window functions");
++    init_windows();
++
++    Chan *ctl = &s_chan[0];
++    open_channel(ctl, 0);
++    uint64_t head = 0;
++    for (;;) {
++        MSG msg;
++        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
++        const uint64_t *p;
++        while ((p = next_command(ctl, &head)) != NULL) {
++            const uint32_t op = GLR_HDR_OP(p[0]);
++            if (op == GLR_C_NEW_CHANNEL) ctl->ch->answer = new_channel((int)p[1], (int)(int64_t)p[2]);
++            else if (op == GLR_C_QUIT) ExitProcess(0);
++            done_command(ctl, &head, p);
++        }
++        HANDLE hs[2] = {ctl->ev_cmd, s_game};
++        atomic_store(&ctl->ch->server_sleeping, 1u);
++        DWORD r = WAIT_TIMEOUT;
++        if (!next_command(ctl, &head)) r = MsgWaitForMultipleObjects(2, hs, FALSE, 100, QS_ALLINPUT);
++        atomic_store(&ctl->ch->server_sleeping, 0u);
++        if (r == WAIT_OBJECT_0 + 1) ExitProcess(0);   /* the game has ended */
++    }
++}
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 24c0fb1..eda26ff 100644
+index 24c0fb1..683ee37 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
-@@ -90,6 +90,12 @@
+@@ -88,8 +88,15 @@
+ #else
+ #include <SDL_opengl.h>
  #endif
++#include "gl_remote.h"   /* last: OpenGL may be in another process */
  #include <math.h>
  #include <time.h>
 +/* Windows: <windef.h> (through SDL_opengl.h) defines near and far as empty
@@ -15,16 +2494,31 @@ index 24c0fb1..eda26ff 100644
  #include <stddef.h>
  #include <stdio.h>
  #include <stdlib.h>
+diff --git a/runtime/src/gpu_probe.c b/runtime/src/gpu_probe.c
+index aa02640..318b6a4 100644
+--- a/runtime/src/gpu_probe.c
++++ b/runtime/src/gpu_probe.c
+@@ -20,6 +20,7 @@
+ #else
+ #include <SDL_opengl.h>
+ #endif
++#include "gl_remote.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 95b497a..ecbd230 100644
+index 95b497a..647540e 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
-@@ -2801,7 +2801,30 @@ extern "C" int psx_mod_request_display_aspect(uint32_t numerator, uint32_t denom
+@@ -2801,7 +2801,33 @@ extern "C" int psx_mod_request_display_aspect(uint32_t numerator, uint32_t denom
  }
  
  static void apply_mod_replay_request();
 +#ifdef _WIN32
 +extern "C" void psx_w32_fullscreen_clone_guard(int borderless);   /* render_worker.c */
++#ifdef _WIN32
++extern "C" int glr_enabled(void);                                 /* gl_remote.c */
++#endif
 +#endif
 +/* After the window is created or enters fullscreen, and every frame. */
 +static void psx_w32_fullscreen_guard(SDL_Window* window, bool settle) {
@@ -50,7 +2544,7 @@ index 95b497a..ecbd230 100644
      const int vsync = s_mod_vsync_request.exchange(-2);
      if (vsync >= -1) {
          if (g_present_replay_fn) s_mod_replay_saved_vsync = vsync;
-@@ -2820,6 +2843,7 @@ static void apply_mod_display_requests() {
+@@ -2820,6 +2846,7 @@ static void apply_mod_display_requests() {
              psx_apply_fullscreen_display_mode(sdl_window, mode);
          }
          SDL_SetWindowFullscreen(sdl_window, psx_fullscreen_flag_for_mode(mode));
@@ -58,7 +2552,7 @@ index 95b497a..ecbd230 100644
      }
      const uint32_t aspect = s_mod_aspect_request.exchange(0);
      if (aspect) {
-@@ -7550,6 +7574,7 @@ static int runtime_ui_set_value(void*, const RecompRuntimeUiItem *item,
+@@ -7550,6 +7577,7 @@ static int runtime_ui_set_value(void*, const RecompRuntimeUiItem *item,
              if (value) psx_apply_fullscreen_display_mode(sdl_window, value);
              SDL_SetWindowFullscreen(sdl_window,
                                      psx_fullscreen_flag_for_mode(value));
@@ -66,7 +2560,7 @@ index 95b497a..ecbd230 100644
          }
      } else if (std::strcmp(item->key,
                             RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE) == 0) {
-@@ -9150,6 +9175,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -9150,6 +9178,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                          target = psx_fullscreen_flag_for_mode(kind);
                          psx_apply_fullscreen_display_mode(sdl_window, kind);
                          SDL_SetWindowFullscreen(sdl_window, target);
@@ -74,7 +2568,17 @@ index 95b497a..ecbd230 100644
                          host_osd_push("Fullscreen", 1500);
                      }
                  }
-@@ -15763,6 +15789,7 @@ session_reboot:
+@@ -15735,6 +15764,9 @@ session_reboot:
+ #endif
+     if (g_video_renderer == 1) {
+         configure_core_gl_context_attributes();
++#ifdef _WIN32
++        if (!glr_enabled())   /* PSX_GL_REMOTE=1: this process opens no OpenGL (gl_remote.h) */
++#endif
+         win_flags |= SDL_WINDOW_OPENGL;
+     }
+     if (g_video_renderer == 2) win_flags |= SDL_WINDOW_VULKAN;
+@@ -15763,6 +15795,7 @@ session_reboot:
      ttk::input_init(sdl_window);
      psx_apply_window_icon(sdl_window, argv[0]);
      if (g_fullscreen) psx_apply_fullscreen_display_mode(sdl_window, g_fullscreen);
@@ -102,11 +2606,23 @@ index 808bbbd..53e88ea 100644
  #endif
  
  
+diff --git a/runtime/src/render_thread.c b/runtime/src/render_thread.c
+index 09a158c..0194752 100644
+--- a/runtime/src/render_thread.c
++++ b/runtime/src/render_thread.c
+@@ -17,6 +17,7 @@
+ #else
+ #include <SDL_opengl.h>
+ #endif
++#include "gl_remote.h"
+ #if defined(__linux__)
+ #include <sched.h>
+ #endif
 diff --git a/runtime/src/render_worker.c b/runtime/src/render_worker.c
-index 51629ac..f077d4e 100644
+index 51629ac..fa32232 100644
 --- a/runtime/src/render_worker.c
 +++ b/runtime/src/render_worker.c
-@@ -44,6 +44,170 @@ uint32_t g_psx_rw_clock_last = 0, g_psx_rw_clock_repeat = 0;
+@@ -44,6 +44,171 @@ uint32_t g_psx_rw_clock_last = 0, g_psx_rw_clock_repeat = 0;
  #if defined(__linux__)
  #include <sys/prctl.h>
  #endif
@@ -248,11 +2764,12 @@ index 51629ac..f077d4e 100644
 +    *(HWND *)out = h;
 +    return FALSE;
 +}
++int glr_enabled(void);   /* gl_remote.c */
 +void psx_w32_fullscreen_clone_guard(int borderless) {
 +    static int on = -1;
 +    static HWND h = NULL;
 +    if (on < 0) { const char *e = getenv("PSX_W32_FULLSCREEN_GUARD"); on = !(e && e[0] == '0'); }
-+    if (!on || !borderless) return;
++    if (!on || !borderless || glr_enabled()) return;   /* nothing to guard when OpenGL is in another process */
 +    if (!h || !IsWindow(h)) { h = NULL; EnumWindows(rw_own_window, (LPARAM)&h); }
 +    if (!h) return;
 +    RECT r;
@@ -277,7 +2794,7 @@ index 51629ac..f077d4e 100644
  #endif
  
  static int s_visual_timing = 0;
-@@ -231,6 +395,9 @@ static void obs_apply(void) {
+@@ -231,6 +396,9 @@ static void obs_apply(void) {
   * PROT_NONE; the first access to each is logged ("[fork wipe check]") and the
   * object is opened again, so the worker carries on. A clean run proves the
   * objects untouched by workers. */
@@ -287,7 +2804,7 @@ index 51629ac..f077d4e 100644
  static void obs_check_fault(int sig, siginfo_t *si, void *ctx) {
      (void)ctx;
      const uintptr_t a = (uintptr_t)si->si_addr;
-@@ -253,18 +420,26 @@ static void obs_check_worker(void) {
+@@ -253,18 +421,26 @@ static void obs_check_worker(void) {
      sigaction(SIGSEGV, &sa, NULL);
      for (int i = 0; i < s_obs_n; i++) (void)mprotect((void *)s_obs[i].lo, s_obs[i].hi - s_obs[i].lo, PROT_NONE);
  }

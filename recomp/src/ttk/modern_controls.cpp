@@ -1395,6 +1395,7 @@ static const char* crystal_mission_notice(int item,uint16_t owned);
 #include "light_shadows.inc"
 #include "muzzle_settle.inc"
 #include "draw_distance.inc"
+#include "room_reverb.inc"
 #include "enemy_reach.inc"
 #include "sleeping_enemies.inc"
 #include "far_hits.inc"   // D17BF2, D17BF1
@@ -3216,7 +3217,7 @@ TTK_REGISTER(register_ttk_controls, TTK_RANK_CONTROLS) {
     // D08A4: the sound routine; only the pickup tail's call (ra 0x800828d8) goes further.
     psx_mod_register_function_entry_plugin("ttk.modern.controls",0x8006b73c,[](CPUState* cpu,uint32_t){ttk::steroids_damage_restore();ttk::sound_logged(cpu);ttk::d08q10_sound_trace(cpu,0x8006b73c);ttk::lights_sound(cpu);ttk::rumble_sound(cpu);ttk::blast_audio_positional(cpu);if(cpu->gpr[31]==0x800828d8u){ttk::steroids_pickup_sound(cpu);ttk::pickup_flash_sound(cpu);ttk::rumble_pickup(cpu,true);}});
     // D27A: the player update; only Duke's call goes further.
-    psx_mod_register_function_entry_plugin("ttk.modern.controls",0x800412a4,[](CPUState* cpu,uint32_t){ttk::steroids_damage_restore();if(cpu->gpr[4]==ttk::player){ttk::duke_shade_tick();ttk::lights_tick();ttk::blast_audio_tick();ttk::rumble_tick();ttk::drill_tick(cpu);ttk::flash_frame(cpu);ttk::run_click_presync();ttk::jet_water_start(cpu);ttk::grounded_water_jet_close_arm(cpu);}});
+    psx_mod_register_function_entry_plugin("ttk.modern.controls",0x800412a4,[](CPUState* cpu,uint32_t){ttk::steroids_damage_restore();if(cpu->gpr[4]==ttk::player){ttk::duke_shade_tick();ttk::room_reverb_tick();ttk::lights_tick();ttk::blast_audio_tick();ttk::rumble_tick();ttk::drill_tick(cpu);ttk::flash_frame(cpu);ttk::run_click_presync();ttk::jet_water_start(cpu);ttk::grounded_water_jet_close_arm(cpu);}});
     // D12C: the damage sphere; only the original kick's call (ra 0x80049098) goes further.
     psx_mod_register_function_entry_plugin("ttk.modern.controls",0x800a979c,[](CPUState* cpu,uint32_t){ttk::steroids_damage_restore();ttk::far_kick_entry(cpu);if(cpu->gpr[31]==0x80049098u)ttk::kick_sphere_entry(cpu);});
     // D17BF4: radius damage (blasts) and flame damage reach sleeping copies.

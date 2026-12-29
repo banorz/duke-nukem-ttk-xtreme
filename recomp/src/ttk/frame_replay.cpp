@@ -52,7 +52,12 @@
 #include <thread>
 #ifdef __linux__
 #include <malloc.h>
+#if defined(__x86_64__) || defined(__i386__)
 #include <x86intrin.h>
+#elif defined(__aarch64__)
+// The cost counters only need a fast monotonic tick: the virtual counter.
+static inline uint64_t __rdtsc() {uint64_t v;__asm__ volatile("mrs %0, cntvct_el0":"=r"(v));return v;}
+#endif
 #include <unistd.h>
 #include <signal.h>
 #include <sys/mman.h>

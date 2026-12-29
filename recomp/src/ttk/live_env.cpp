@@ -3,6 +3,7 @@
 // instead of getenv(): the value the menu last confirmed, else the launch
 // environment. No dependencies, so module unit tests link it as is.
 #include "live_env.h"
+extern "C" void psx_mod_gpu_set_post(int what, int value);
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -97,6 +98,15 @@ extern "C" void ttk_live_env_unpack(const char* in,size_t len) {
         int slot;const char* now=live_env_full(name,slot);
         if(slot>=0 && now && !std::strcmp(now,value)) continue;
         ttk_live_env_set(keep(name),keep(value));
+        // The picture options live in a table of the process that draws
+        // (g_psx_post, shadow_mesh.c): a replay worker is a process of its
+        // own, so the menu's change has to be repeated in it. Without this
+        // AMBIENT OCCLUSION and TEXTURE FILTER changed in the menu showed
+        // only after a restart wherever the workers draw the picture.
+        if(!std::strcmp(name,"PSX_AA")) psx_mod_gpu_set_post(0,!std::strcmp(value,"fxaa"));
+        else if(!std::strcmp(name,"PSX_AO")) psx_mod_gpu_set_post(1,!std::strcmp(value,"on"));
+        else if(!std::strcmp(name,"PSX_CRT")) psx_mod_gpu_set_post(2,!std::strcmp(value,"curved") ? 2 : !std::strcmp(value,"flat") ? 1 : 0);
+        else if(!std::strcmp(name,"PSX_TEXTURE_FILTER")) psx_mod_gpu_set_post(3,!std::strcmp(value,"double") ? 3 : !std::strcmp(value,"sharp") ? 2 : !std::strcmp(value,"smooth") ? 1 : 0);
     }
 }
 

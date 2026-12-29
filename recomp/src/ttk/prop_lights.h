@@ -7,6 +7,7 @@
 // the module through these pointers, set by its constructor, so test
 // binaries that link near_clip.cpp or modern_controls.cpp alone need nothing.
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>

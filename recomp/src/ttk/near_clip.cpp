@@ -453,6 +453,7 @@ struct Poly {
     uint32_t surface=0; // D41M: its baked lamp surface (lamp_bake_map; 0 none)
     bool foreign=false; // D41L: textured from the second bank (prop flames and glows)
     bool glow_depth=false; // D57X: a host glow that tests the scene's depth (a window's light shaft)
+    bool water=false; // a water tile: the renderer ripples its texture (PSX_MOD_HOST_WATER)
     bool clut_bank=false; // D08A46: texels from VRAM, palette (clut) from the second bank
     bool shade=false;   // D41S: a planar model shadow: translucent, yet depth-tested and written
     bool base=false;    // D17BY: lies on its prop's own bottom plane (base_vertices)
@@ -977,11 +978,11 @@ void emit(Frame& f,const Poly& poly,const Vertex* v,unsigned n=3) {
             // bank (it once fell back to retail VRAM at the same coordinates).
             const uint32_t depth_mode=poly.depth_only?2u:(poly.depth_test_only || vm_test_only || prop_test_only)?1u:0u;
             const uint32_t bank=(f.borrowed || poly.foreign)?PSX_MOD_HOST_BANK:0u;
-            if(f.nv_glow || poly.clut_bank || (bank && depth_mode)) {
+            if(f.nv_glow || poly.clut_bank || poly.water || (bank && depth_mode)) {
                 // D08A44: the same modes as below, plus the night-vision remap;
                 // D08A46: plus a key card's palette from the second bank.
                 const uint32_t mode=depth_mode|bank|
-                    (f.nv_glow?PSX_MOD_HOST_REMAP:0u)|(poly.clut_bank?PSX_MOD_HOST_CLUT_BANK:0u);
+                    (f.nv_glow?PSX_MOD_HOST_REMAP:0u)|(poly.clut_bank?PSX_MOD_HOST_CLUT_BANK:0u)|(poly.water?PSX_MOD_HOST_WATER:0u);
                 psx_mod_gpu_host_vertex_mode(addr,word,x16,y16,(float)v[i].p[2],poly.textured?(float)std::clamp(v[i].uv[0],0.0,255.0):-1.0f,poly.textured?(float)std::clamp(v[i].uv[1],0.0,255.0):-1.0f,(float)(painter?-v[i].p[2]:depth),(float)f.coverage,mode);
             } else
             (poly.depth_only?psx_mod_gpu_host_vertex_depth_only:(poly.depth_test_only || vm_test_only || prop_test_only)?psx_mod_gpu_host_vertex_test_only:(f.borrowed || poly.foreign)?psx_mod_gpu_host_vertex_foreign:psx_mod_gpu_host_vertex_coverage)(addr,word,x16,y16,(float)v[i].p[2],poly.textured?(float)std::clamp(v[i].uv[0],0.0,255.0):-1.0f,poly.textured?(float)std::clamp(v[i].uv[1],0.0,255.0):-1.0f,(float)(painter?-v[i].p[2]:depth), (float)f.coverage);
@@ -3306,7 +3307,8 @@ bool gp0_word_packet(const Frame& f,int index,uint32_t word) {
 }
 // Shadow direction: down, leaning a quarter toward +x and a fifth toward +z
 // (fixed in the world, not turning with the model as Quake's did).
-constexpr double shade_dx=0.25,shade_dz=0.2,shade_lift=4.0,shade_ground=24.0,shade_rank=0.1;
+constexpr double shade_dx=0.25,shade_dz=0.2,shade_lift=4.0,shade_ground=24.0,shade_rank=0.1,shade_group=1024.0;
+constexpr unsigned shade_ranks=48;
 void model_shade(Frame& f,const std::vector<Poly>& polys) {
     if(!light_eye_valid || polys.empty()) return;
     // The mesh's corners in the world; its lowest point and footprint center.
@@ -3331,9 +3333,11 @@ void model_shade(Frame& f,const std::vector<Poly>& polys) {
     // (it inverts luma, so the black patch would glow pale lime).
     Frame s=f;s.verts.clear();s.floor_surf=-1;s.glow=true;s.nv_glow=false;
     std::vector<Poly> out;out.reserve(polys.size());
+    std::vector<uint8_t> side;side.reserve(polys.size());
     double zsum=0;unsigned zn=0;
     for(const Poly& p:polys) {
         if(p.command&0x02000000u) continue;   // translucent faces cast nothing
+        double gx[4]={},gz[4]={};
         Poly q{};q.count=p.count;q.textured=!debug;q.command=debug?0x30000000u:0x36000000u;q.tpage=prop_shade_tpage;q.clut=0;
         q.foreign=true;q.shade=true;q.glow=true;q.actor=true;q.two_sided=true;
         bool ok=true;const size_t first=s.verts.size();
@@ -3341,6 +3345,7 @@ void model_shade(Frame& f,const std::vector<Poly>& polys) {
             const auto& c=w[p.idx[j]];
             const double h=std::max(0.0,plane_at(c[0],c[2])-c[1]);
             double g[3]={c[0]+shade_dx*h,0,c[2]+shade_dz*h};
+            gx[j]=g[0];gz[j]=g[2];
             const double expect=plane_at(g[0],g[2]);
             float gy=0;
             // Ground check: the floor under the shadow's corner lies on the plane.
@@ -3354,27 +3359,50 @@ void model_shade(Frame& f,const std::vector<Poly>& polys) {
             q.uv[j]=(uint32_t)(prop_shade_u+1+(j&1))|(uint32_t)(1+(j>>1))<<8;
         }
         if(!ok) {s.verts.resize(first);++shade_dropped;continue;}
-        out.push_back(q);
+        // Which way the face turns once flat on the floor (its signed area).
+        double area=0;
+        for(unsigned j=0;j<p.count;++j) {const unsigned n=(j+1)%p.count;area+=gx[j]*gz[n]-gx[n]*gz[j];}
+        out.push_back(q);side.push_back(area<0);
     }
     if(out.empty() || !zn) return;
-    const int slot=std::clamp((int)(zsum/zn)>>5,1,0x7ff);
+    int slot=std::clamp((int)(zsum/zn)>>5,1,0x7ff);
     if(budget(s)<split_reserve+64*(uint32_t)out.size()) {++shade_skipped;return;}
-    // One slot for the mesh's shadow, head insertion: the face emitted last is
-    // drawn first. Each face is lifted a further shade_rank units toward the eye
-    // than the one emitted before it (a depth scale of its plane, as the D17AT
-    // decals), so where faces overlap the first drawn wins the depth test and
-    // the floor darkens once; 64 ranks at most (about 6 units).
+    // A character is several meshes (trunk, arms, legs), each with its own
+    // shadow, and where two faces overlap the floor must darken once. The
+    // faces of one mesh that turn the same way on the floor hardly overlap
+    // (none at all on a convex mesh), so they share a rank; each rank is
+    // lifted a further step toward the eye (a depth scale of the face's plane,
+    // as the D17AT decals). Meshes standing together in one image share the
+    // first one's slot and go on counting its ranks. Head insertion: the face
+    // emitted last is drawn first, so the nearest rank is drawn first and wins
+    // the depth test over the ones behind it. The step is 16 steps of the
+    // depth buffer at the group's distance (depth is 1-16/z in 24 bits: about
+    // 4e-9 z*z units a step), 0.1 at least; shade_ranks ranks (about 5 units
+    // up close).
     // Developer DNTTK_SHADE_MASK=1: the GP0 E6 mask bracket instead (the GL
     // renderer's stencil keeps stale mask bits: nothing is drawn).
+    struct ShadeGroup {uint32_t serial=~0u;double x=0,z=0,step=0;int slot=0;unsigned rank=0;};
+    static thread_local ShadeGroup grp;
+    if(grp.serial!=image_serial || std::fabs(cx-grp.x)>shade_group || std::fabs(cz-grp.z)>shade_group || grp.rank+2>shade_ranks) {
+        const double za=zsum/zn;
+        grp=ShadeGroup{image_serial,cx,cz,std::max(shade_rank,6e-8*za*za),slot,0};
+    }
+    slot=grp.slot;
     static const bool masked=env_int("DNTTK_SHADE_MASK",0,0,1)!=0;
     if(masked && !gp0_word_packet(s,slot,0xe6000000u)) return;
-    const unsigned e0=s.emitted;unsigned rank=0;
-    for(Poly& q:out) {
-        q.native_order=true;q.native_slot=slot;
-        const NearDepthPlane pl=near_depth_plane(s.verts[q.idx[0]].view,s.verts[q.idx[1]].view,s.verts[q.idx[2]].view);
-        const double dist=std::abs(pl.d);
-        if(!masked && dist>64) q.depth_scale=1-(shade_rank*std::min(rank,63u))/dist;
-        ++rank;draw(s,q);
+    const unsigned e0=s.emitted;
+    for(unsigned pass=0;pass<2;++pass) {
+        bool any=false;
+        for(size_t i=0;i<out.size();++i) {
+            if(side[i]!=pass) continue;
+            Poly& q=out[i];any=true;
+            q.native_order=true;q.native_slot=slot;
+            const NearDepthPlane pl=near_depth_plane(s.verts[q.idx[0]].view,s.verts[q.idx[1]].view,s.verts[q.idx[2]].view);
+            const double dist=std::abs(pl.d),lift=grp.step*grp.rank;
+            if(!masked && dist>64+lift) q.depth_scale=1-lift/dist;
+            draw(s,q);
+        }
+        if(any) ++grp.rank;
     }
     shade_emitted+=s.emitted-e0;
     if(masked) gp0_word_packet(s,slot,0xe6000003u);

@@ -1359,7 +1359,7 @@ class CameraPreferencesTest(unittest.TestCase):
             result,notes=profiles.load(path)
             self.assertEqual(result['version'],99)
             self.assertEqual(result['profiles']['modernized']['bindings']['jump'],'J')
-            self.assertEqual(result['profiles']['modernized']['presentation']['renderer'],'software')
+            self.assertEqual(result['profiles']['modernized']['presentation']['renderer'],'opengl')
             self.assertEqual(next(Path(d).glob('*.recovered-*')).read_text(),raw)
             self.assertEqual(profiles.load(path),(result,[]))
 
@@ -1370,7 +1370,7 @@ class CameraPreferencesTest(unittest.TestCase):
             subprocess.run(cmd+['--camera','original','--mouse-sensitivity','0.25','--invert-y','on'],check=True,capture_output=True)
             raw=path.read_bytes()
             result,_=profiles.load(path)
-            self.assertEqual(result['profiles']['modernized']['controls'],{**profiles.CONTROLLER_DEFAULTS, **profiles.SOUND_DEFAULTS,'status_bars':'borderless','first_person_legs':'on','first_person_fov':90,'scheme':'modern','camera':'original','mouse_sensitivity':0.25,'invert_y':True,'weapon_aim':'view','crosshair':True,'red_dot':False,'aim_assist':'hitscan','jetpack':'eduke32','camera_distance':0,'shoulder':'center','view':'third','widescreen':'16:9','cpu_overclock':150,'cpu_timing':'fast','jump':'manual','frame_rate':'auto','view_bob':'on','geometry_precision':'corrected','texture_precision':'corrected','draw_distance':'extended','world_renderer':'polymorph','steroids':'portable','jump_walls':'slide','landing':'modern','dynamite':'modern','auto_bio_mask':'on','equip_pickups':'if-new','screen_flashes':'on','level_stats':True,'fps':False,'sidearm_return':'auto','third_person_kick':'quick','weapon_feel':'retro','earthquakes':'on','dynamic_lights':'on','security_monitors':'duke3d','shadow_edges':'smooth','model_shadows':'on','glows':'on','night_vision':'modern','swimming':'modern','swim_view':'first','jetpack_view':'first','push_view':'first','ladder_view':'first','pole_view':'first','mantle_view':'first','overhead_view':'first','wall_view':'first','wall_backflip':'modern','crouch':'modern','vsync':'on','graphics':'auto','night_vision_look':'duke3d','breath_restore':'instant','idle_animations':'on','duke_talk':'on','ladder_climbing':'modern','hhg_look':'accurate','weapon_motion':'on','weapon_switch':'modern','prompt_icons':'automatic','la_horizon':'skyline','mission_pickups':'on','play_style':'modern','play_style_custom':{},'scheme_aim':{},'jetpack_fall':'steer','air_push':'strong','standing_jump':'original','high_ledges':'auto','grab':'hold','grab_reach':'long','mantle':'calm','shimmy':'fluid'})
+            self.assertEqual(result['profiles']['modernized']['controls'],{**profiles.CONTROLLER_DEFAULTS, **profiles.PICTURE_DEFAULTS, **profiles.SOUND_DEFAULTS,'status_bars':'borderless','first_person_legs':'on','first_person_fov':90,'scheme':'modern','camera':'original','mouse_sensitivity':0.25,'invert_y':True,'weapon_aim':'view','crosshair':True,'red_dot':False,'aim_assist':'hitscan','jetpack':'eduke32','camera_distance':0,'shoulder':'center','view':'third','widescreen':'16:9','cpu_overclock':150,'cpu_timing':'fast','jump':'manual','frame_rate':'auto','view_bob':'on','geometry_precision':'corrected','texture_precision':'corrected','draw_distance':'extended','world_renderer':'polymorph','steroids':'portable','jump_walls':'slide','landing':'modern','dynamite':'modern','auto_bio_mask':'on','equip_pickups':'if-new','screen_flashes':'on','level_stats':True,'fps':False,'sidearm_return':'auto','third_person_kick':'quick','weapon_feel':'retro','earthquakes':'on','dynamic_lights':'on','security_monitors':'duke3d','shadow_edges':'smooth','model_shadows':'on','glows':'on','night_vision':'modern','swimming':'modern','swim_view':'first','jetpack_view':'first','push_view':'first','ladder_view':'first','pole_view':'first','mantle_view':'first','overhead_view':'first','wall_view':'first','wall_backflip':'modern','crouch':'modern','vsync':'on','graphics':'auto','night_vision_look':'duke3d','breath_restore':'instant','idle_animations':'on','duke_talk':'on','ladder_climbing':'modern','hhg_look':'accurate','weapon_motion':'on','weapon_switch':'modern','prompt_icons':'automatic','la_horizon':'skyline','mission_pickups':'on','play_style':'modern','play_style_custom':{},'scheme_aim':{},'jetpack_fall':'steer','air_push':'strong','standing_jump':'original','high_ledges':'auto','grab':'hold','grab_reach':'long','mantle':'calm','shimmy':'fluid'})
             invalid=subprocess.run(cmd+['--mouse-sensitivity','nan'],capture_output=True)
             self.assertNotEqual(invalid.returncode,0);self.assertEqual(path.read_bytes(),raw)
             subprocess.run(cmd+['--vanilla'],check=True,capture_output=True)
@@ -1380,7 +1380,7 @@ class CameraPreferencesTest(unittest.TestCase):
     def test_terminal_camera_edit(self):
         replies=iter(['7','independent 0.2 on','5'])
         edited=profiles.menu(profiles.defaults(),lambda _:next(replies),lambda _:None)
-        self.assertEqual(edited['profiles']['modernized']['controls'],{**profiles.CONTROLLER_DEFAULTS, **profiles.SOUND_DEFAULTS,'status_bars':'borderless','first_person_legs':'on','first_person_fov':90,'scheme':'modern','camera':'independent','mouse_sensitivity':0.2,'invert_y':True,'weapon_aim':'view','crosshair':True,'red_dot':False,'aim_assist':'hitscan','jetpack':'eduke32','camera_distance':0,'shoulder':'center','view':'third','widescreen':'16:9','cpu_overclock':150,'cpu_timing':'fast','jump':'manual','frame_rate':'auto','view_bob':'on','geometry_precision':'corrected','texture_precision':'corrected','draw_distance':'extended','world_renderer':'polymorph','steroids':'portable','jump_walls':'slide','landing':'modern','dynamite':'modern','auto_bio_mask':'on','equip_pickups':'if-new','screen_flashes':'on','level_stats':True,'fps':False,'sidearm_return':'auto','third_person_kick':'quick','weapon_feel':'retro','earthquakes':'on','dynamic_lights':'on','security_monitors':'duke3d','shadow_edges':'smooth','model_shadows':'on','glows':'on','night_vision':'modern','swimming':'modern','swim_view':'first','jetpack_view':'first','push_view':'first','ladder_view':'first','pole_view':'first','mantle_view':'first','overhead_view':'first','wall_view':'first','wall_backflip':'modern','crouch':'modern','vsync':'on','graphics':'auto','night_vision_look':'duke3d','breath_restore':'instant','idle_animations':'on','duke_talk':'on','ladder_climbing':'modern','hhg_look':'accurate','weapon_motion':'on','weapon_switch':'modern','prompt_icons':'automatic','la_horizon':'skyline','mission_pickups':'on','play_style':'modern','play_style_custom':{},'scheme_aim':{},'jetpack_fall':'steer','air_push':'strong','standing_jump':'original','high_ledges':'auto','grab':'hold','grab_reach':'long','mantle':'calm','shimmy':'fluid'})
+        self.assertEqual(edited['profiles']['modernized']['controls'],{**profiles.CONTROLLER_DEFAULTS, **profiles.PICTURE_DEFAULTS, **profiles.SOUND_DEFAULTS,'status_bars':'borderless','first_person_legs':'on','first_person_fov':90,'scheme':'modern','camera':'independent','mouse_sensitivity':0.2,'invert_y':True,'weapon_aim':'view','crosshair':True,'red_dot':False,'aim_assist':'hitscan','jetpack':'eduke32','camera_distance':0,'shoulder':'center','view':'third','widescreen':'16:9','cpu_overclock':150,'cpu_timing':'fast','jump':'manual','frame_rate':'auto','view_bob':'on','geometry_precision':'corrected','texture_precision':'corrected','draw_distance':'extended','world_renderer':'polymorph','steroids':'portable','jump_walls':'slide','landing':'modern','dynamite':'modern','auto_bio_mask':'on','equip_pickups':'if-new','screen_flashes':'on','level_stats':True,'fps':False,'sidearm_return':'auto','third_person_kick':'quick','weapon_feel':'retro','earthquakes':'on','dynamic_lights':'on','security_monitors':'duke3d','shadow_edges':'smooth','model_shadows':'on','glows':'on','night_vision':'modern','swimming':'modern','swim_view':'first','jetpack_view':'first','push_view':'first','ladder_view':'first','pole_view':'first','mantle_view':'first','overhead_view':'first','wall_view':'first','wall_backflip':'modern','crouch':'modern','vsync':'on','graphics':'auto','night_vision_look':'duke3d','breath_restore':'instant','idle_animations':'on','duke_talk':'on','ladder_climbing':'modern','hhg_look':'accurate','weapon_motion':'on','weapon_switch':'modern','prompt_icons':'automatic','la_horizon':'skyline','mission_pickups':'on','play_style':'modern','play_style_custom':{},'scheme_aim':{},'jetpack_fall':'steer','air_push':'strong','standing_jump':'original','high_ledges':'auto','grab':'hold','grab_reach':'long','mantle':'calm','shimmy':'fluid'})
 
     def test_view_bob_menu_and_migration(self):
         replies=iter(['b','subtle','b','wobbly','5'])
@@ -1851,8 +1851,8 @@ class PresentationTest(unittest.TestCase):
             migrated,notes=profiles.load(path)
             self.assertEqual(migrated['version'],99)
             self.assertEqual(migrated['active'],'modernized')
-            self.assertEqual(migrated['profiles']['vanilla']['presentation'],{**profiles.DEFAULT_PRESENTATION,'renderer':'software'})
-            self.assertEqual(migrated['profiles']['modernized']['presentation'],{**profiles.DEFAULT_PRESENTATION,'renderer':'software','internal_scale':0})
+            self.assertEqual(migrated['profiles']['vanilla']['presentation'],{**profiles.DEFAULT_PRESENTATION,'renderer':'opengl'})
+            self.assertEqual(migrated['profiles']['modernized']['presentation'],{**profiles.DEFAULT_PRESENTATION,'renderer':'opengl','internal_scale':0})
             self.assertEqual(migrated['profiles']['modernized']['controls']['view'],'first')
             self.assertTrue(any('version 99' in n for n in notes))
             self.assertEqual(next(Path(d).glob('*.recovered-*')).read_bytes(),raw)
@@ -2845,6 +2845,37 @@ class ShadowEdgesOptionTest(unittest.TestCase):
                 run.main(['--settings-file',str(path),'--no-session-log','--shadow-edges','soft'])
 
 
+class PictureOptionsTest(unittest.TestCase):
+    """OPTIONS > DISPLAY > ANTIALIASING, AMBIENT OCCLUSION, CRT FILTER and TEXTURE FILTER (additive, no schema step)."""
+    def test_older_profile_env_sidecar_and_vanilla(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'profiles.json'
+            old=profiles.defaults()
+            for profile in old['profiles'].values():
+                for key in profiles.PICTURE_MODES:profile['controls'].pop(key)
+            old['profiles']['modernized']['controls']['crt_filter']='round'   # unknown: the default
+            path.write_text(json.dumps(old))
+            c=profiles.load(path)[0]['profiles']['modernized']['controls']
+            self.assertEqual({k:c[k] for k in profiles.PICTURE_MODES},profiles.PICTURE_DEFAULTS)
+            clean={k:v for k,v in os.environ.items() if k not in profiles.PICTURE_ENV.values()}
+            with patch.dict(os.environ,clean,clear=True),patch.object(Path,'is_file',return_value=True),patch.object(run.subprocess,'call',return_value=0) as launch,patch.object(run,'ensure_movie_shard'):
+                run.main(['--settings-file',str(path),'--no-session-log'])
+                env=launch.call_args.kwargs['env']
+                self.assertEqual([env[n] for n in profiles.PICTURE_ENV.values()],['on','off','off','off','nearest'])
+                run.main(['--settings-file',str(path),'--no-session-log','--vanilla'])
+                self.assertFalse(set(profiles.PICTURE_ENV.values()) & set(launch.call_args.kwargs['env']))
+            with patch.dict(os.environ,{**clean,'PSX_CRT':'curved'},clear=True),patch.object(Path,'is_file',return_value=True),patch.object(run.subprocess,'call',return_value=0) as launch,patch.object(run,'ensure_movie_shard'):
+                run.main(['--settings-file',str(path),'--no-session-log'])
+                self.assertEqual(launch.call_args.kwargs['env']['PSX_CRT'],'curved')
+            good=profiles.validate_controls({**profiles.DEFAULT_CONTROLS,'antialiasing':'fxaa','ambient_occlusion':'on','crt_filter':'curved','texture_filter':'smooth'})
+            self.assertEqual((good['antialiasing'],good['ambient_occlusion'],good['crt_filter'],good['texture_filter']),('fxaa','on','curved','smooth'))
+    def test_menu_rows_match_the_profile(self):
+        src=(Path(__file__).resolve().parents[2]/'src/ttk/game_menu.cpp').read_text()
+        for key,modes in profiles.PICTURE_MODES.items():
+            row=src[src.index('"%s","%s"'%(key,profiles.PICTURE_ENV[key])):]
+            row=row[:row.index('}},0}')]
+            for mode in modes:self.assertIn('"%s","\\"%s\\""'%(mode,mode),row)
 class ModelShadowsAndGlowsTest(unittest.TestCase):
     """D41S: OPTIONS > DISPLAY > MODEL SHADOWS and GLOWS (schema 75)."""
     def test_migration_cli_env_and_vanilla(self):

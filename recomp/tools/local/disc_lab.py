@@ -340,6 +340,37 @@ def find_valid_dump(workspace=None, create_game_dir=True):
     raise ValueError(format_dump_error(root, notes))
 
 
+def ask_for_dump(report=''):
+    """A file dialog for the player's dump when the game folder has none: the
+    chosen cue or image's path if it is an accepted USA dump, else None. Asks
+    again after a wrong file; None too when cancelled or without a display."""
+    try:
+        import tkinter
+        from tkinter import filedialog, messagebox
+        window = tkinter.Tk()
+    except Exception:
+        return None
+    window.withdraw()
+    try:
+        messagebox.showinfo('Duke Nukem: Time to Kill',
+                            'The game disc was not found.\n\nChoose your own USA disc image '
+                            '(SLUS-00583), its .cue or .bin file.', parent=window)
+        while True:
+            chosen = filedialog.askopenfilename(parent=window, title='Choose the Time to Kill disc image (USA, SLUS-00583)',
+                                                filetypes=[('Disc images', '*.cue *.bin *.img *.ccd *.iso'), ('All files', '*.*')])
+            if not chosen:
+                return None
+            path = Path(chosen)
+            cue = sibling_with_suffix(path, '.cue') if path.suffix.lower() != '.cue' else path
+            status, detail = classify_dump(cue or path)
+            if status == 'valid':
+                return (cue or path).resolve()
+            if not messagebox.askretrycancel('Duke Nukem: Time to Kill', f'That file cannot be used.\n\n{detail}', parent=window):
+                return None
+    finally:
+        window.destroy()
+
+
 def format_dump_error(root, notes):
     game = root / 'game'
     lines = [

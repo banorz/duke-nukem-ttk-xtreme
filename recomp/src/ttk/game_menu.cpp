@@ -114,6 +114,10 @@
 
 extern "C" int g_psx_call_bail, g_precise_mode, g_ls_mode;
 extern "C" int gl_renderer_is_software(void); // D17BG
+#ifdef __ANDROID__
+extern "C" void psx_android_set_menu(int showing);
+extern "C" int gpu_display_is_depth24(void);
+#endif
 
 namespace ttk {bool frame_rate_live();bool frame_rate_set(const char* value);bool world_renderer_request(bool classic);}
 
@@ -407,7 +411,17 @@ Row customize_row() {
 }
 constexpr int gameplay_screen=2, style_screen=5;
 std::vector<Screen> make_screens() {
-    std::vector<Screen> s(6);
+    std::vector<Screen> s(7);
+    // The rows that need the game started again. Every other row of every
+    // page takes effect the moment it is changed.
+    s[6]={"VIDEO",{
+        heading("APPLIED AT THE NEXT START"),
+        // D23W: AUTO (0) is measured from the GPU at launch (gpu_auto.py).
+        // The AUTO label names the scale the launcher measured (run.py DNTTK_AUTO_SCALE).
+        {"RESOLUTION",Section::Presentation,"internal_scale",nullptr,false,"3D DETAIL: 1X IS THE ORIGINAL 320X240, 4X THE SHARPEST. AUTO MEASURES YOUR GPU",
+         {{[]{static std::string s;const char* e=std::getenv("DNTTK_AUTO_SCALE");
+              s=e && e[0]>='1' && e[0]<='4' && !e[1] ? std::string("AUTO (")+e+"X)" : "AUTO";return s.c_str();}(),"0","0"},{"1X","1","1"},{"2X","2","2"},{"3X","3","3"},{"4X","4","4"}},0},
+    }};
     s[4]={"SOUND",{
         {"MASTER VOLUME",Section::Sound,"sound_master","DNTTK_SOUND_MASTER",true,"VOLUME OF ALL GAME AUDIO",{},100,true,0,100,5},
         {"SOUND EFFECTS",Section::Sound,"sound_effects","DNTTK_SOUND_EFFECTS",true,"WEAPONS, WORLD SOUNDS AND GADGET CUES",{},100,true,0,100,5},
@@ -418,6 +432,9 @@ std::vector<Screen> make_screens() {
         // D53B: EDuke32's Duke talk. A controls value (not one of the five
         // sound slots, which stay rows 0-4); OFF plays his lines silently.
         {"DUKE TALK",Section::Controls,"duke_talk","DNTTK_DUKE_TALK",true,"OFF: DUKE NEVER SPEAKS. EDUKE32 HAS THE SAME OPTION",
+         {{"ON","on","\"on\""},{"OFF","off","\"off\""}},0},
+        // The echo of the place Duke stands in (room_reverb.inc).
+        {"REVERB",Section::Controls,"room_echo","DNTTK_ROOM_REVERB",true,"SOUNDS ECHO BY THE PLACE: STREET, ROOM, HALL, UNDER WATER",
          {{"ON","on","\"on\""},{"OFF","off","\"off\""}},0},
         // D19AI: SOUND TEST, the last row, its speaker icon as the value.
         sound_test_row(),
@@ -459,14 +476,11 @@ std::vector<Screen> make_screens() {
         // D23P2: a grade sets RESOLUTION, LIGHTING, LIVE SHADOWS and DRAW
         // DISTANCE (graphics_grade); changing one of them makes it CUSTOM.
         // D23AF8: FRAME RATE is the player's own row, never set by a grade.
-        {"GRAPHICS",Section::Controls,"graphics","DNTTK_GRAPHICS",true,"QUALITY PRESET. AUTO PICKS ONE FOR YOUR GPU",
+        {"GRAPHICS",Section::Controls,"graphics","DNTTK_GRAPHICS",true,"QUALITY PRESET. ITS RESOLUTION PART APPLIES AT THE NEXT START",
          {{"AUTO","auto","\"auto\""},{"SIMPLE","simple","\"simple\""},{"BALANCED","balanced","\"balanced\""},
           {"PRETTY","pretty","\"pretty\""},{"ULTRA","ultra","\"ultra\""},{"CUSTOM","custom","\"custom\""}},0},
         {"WINDOW",Section::Presentation,"display",nullptr,true,"HOW THE GAME OPENS. F11 SWITCHES TO FULLSCREEN",
          {{"WINDOWED","windowed","\"windowed\""},{"BORDERLESS","borderless","\"borderless\""},{"EXCLUSIVE","exclusive","\"exclusive\""}},0},
-        // D23W: AUTO (0) is measured from the GPU at launch (gpu_auto.py).
-        {"RESOLUTION",Section::Presentation,"internal_scale",nullptr,false,"3D DETAIL. AUTO MEASURES YOUR GPU. 1X IS THE ORIGINAL",
-         {{"AUTO","0","0"},{"1X","1","1"},{"2X","2","2"},{"3X","3","3"},{"4X","4","4"}},0},
         {"WIDESCREEN",Section::Controls,"widescreen","DNTTK_WIDESCREEN",true,"A WIDER VIEW, HUD IN THE CORNERS. MOVIES STAY 4:3",
          {{"16:9","16:9","\"16:9\""},{"16:10","16:10","\"16:10\""},{"21:9","21:9","\"21:9\""},{"AUTO","auto","\"auto\""},{"OFF","off","\"off\""}},0},
         // D23AG: every number counts new pictures a second; the original
@@ -502,9 +516,26 @@ std::vector<Screen> make_screens() {
          {{"SHAPE","on","\"on\""},{"ROUND","round","\"round\""},{"OFF","off","\"off\""}},0},
         {"GLOWS",Section::Controls,"glows","DNTTK_GLOWS",true,"WITH LIVE SHADOWS OFF: HALOS AROUND FLAMES AND SHOTS IN FLIGHT",
          {{"ON","on","\"on\""},{"OFF","off","\"off\""}},0},
+        // Picture passes of the hardware renderer (framework gpu_post.inc,
+        // gpu_ao.inc, TEX_FS), live: psx_mod_gpu_set_post in apply_live.
+        {"ANTIALIASING",Section::Controls,"antialiasing","PSX_AA",true,"SMOOTHS JAGGED EDGES IN THE FINISHED PICTURE",
+         {{"OFF","off","\"off\""},{"ON","fxaa","\"fxaa\""}},0},
+        {"AMBIENT OCCLUSION",Section::Controls,"ambient_occlusion","PSX_AO",true,"SOFT SHADE IN CORNERS AND WHERE THINGS MEET THE GROUND",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
+        {"CRT FILTER",Section::Controls,"crt_filter","PSX_CRT",true,"THE SCAN LINES AND PHOSPHOR STRIPES OF A 1998 TELEVISION",
+         {{"OFF","off","\"off\""},{"FLAT","flat","\"flat\""},{"CURVED","curved","\"curved\""}},0},
+        {"TEXTURE FILTER",Section::Controls,"texture_filter","PSX_TEXTURE_FILTER",true,"DOUBLE: THE PIXELS, TWICE AS FINE. SHARP: CLEAN EDGES. SMOOTH: BLURRED",
+         {{"NEAREST","nearest","\"nearest\""},{"DOUBLE","double","\"double\""},{"SHARP","sharp","\"sharp\""},{"SMOOTH","smooth","\"smooth\""}},0},
+        // Live: psx_mod_set_output_filter / psx_mod_set_mesh_precision in apply_live.
+        {"IMAGE SCALING",Section::Presentation,"output_filter",nullptr,true,"HOW THE FINISHED PICTURE IS STRETCHED TO THE WINDOW",
+         {{"SMOOTH","linear","\"linear\""},{"SHARP","nearest","\"nearest\""}},0},
+        {"GEOMETRY",Section::Controls,"geometry_precision","DNTTK_GEOMETRY_PRECISION",true,"CORRECTED: STEADIER POLYGON EDGES",
+         {{"ORIGINAL","original","\"original\""},{"CORRECTED","corrected","\"corrected\""}},1},
+        {"TEXTURES",Section::Controls,"texture_precision","DNTTK_TEXTURE_PRECISION",true,"CORRECTED: NO TEXTURE WARPING",
+         {{"ORIGINAL","original","\"original\""},{"CORRECTED","corrected","\"corrected\""}},1},
         // D19AB: view settings follow FRAME RATE here, as in EDuke32's display menu.
         {"FIELD OF VIEW",Section::Controls,"first_person_fov","DNTTK_FP_FOV",true,
-         "FIRST PERSON. DEGREES ACROSS A 4:3 SCREEN. CONFIRM TO APPLY",{},90,true,60,120,1},
+         "FIRST PERSON. DEGREES ACROSS A 4:3 SCREEN",{},90,true,60,120,1},
         {"CAMERA DISTANCE",Section::Controls,"camera_distance","DNTTK_CAMERA_DISTANCE",true,
          "THIRD PERSON. IN GAME, ALT AND THE MOUSE WHEEL SET IT TOO",{},0,true,0,6144,128},
         // D20I: EDuke32's level stats, and the console's fps block (the command
@@ -611,14 +642,6 @@ std::vector<Screen> make_screens() {
         {"STEROIDS",Section::Controls,"steroids","DNTTK_STEROIDS",false,"PORTABLE: STORED, THE STEROIDS KEY TAKES THEM",
          {{"PORTABLE","portable","\"portable\""},{"ORIGINAL","original","\"original\""}},0},
         heading("GRAPHICS"),
-        {"BACKEND",Section::Presentation,"renderer",nullptr,false,"OPENGL OR SOFTWARE. SOFTWARE IS THE ORIGINAL LOOK",
-         {{"OPENGL","opengl","\"opengl\""},{"SOFTWARE","software","\"software\""}},0},
-        {"FILTER",Section::Presentation,"output_filter",nullptr,false,"HOW THE FINISHED IMAGE IS SCALED TO THE WINDOW",
-         {{"LINEAR","linear","\"linear\""},{"NEAREST","nearest","\"nearest\""}},0},
-        {"GEOMETRY",Section::Controls,"geometry_precision","DNTTK_GEOMETRY_PRECISION",false,"CORRECTED: STEADIER POLYGON EDGES",
-         {{"ORIGINAL","original","\"original\""},{"CORRECTED","corrected","\"corrected\""}},1},
-        {"TEXTURES",Section::Controls,"texture_precision","DNTTK_TEXTURE_PRECISION",false,"CORRECTED: NO TEXTURE WARPING",
-         {{"ORIGINAL","original","\"original\""},{"CORRECTED","corrected","\"corrected\""}},1},
         // D17CE2: the Los Angeles levels' horizon (sky_borrow.cpp, read live).
         {"LA HORIZON",Section::Controls,"la_horizon","DNTTK_LA_HORIZON",true,"SKYLINE: A CITY SKYLINE ROUND THE LOS ANGELES NIGHT SKY",
          {{"SKYLINE","skyline","\"skyline\""},{"ORIGINAL","original","\"original\""}},0},
@@ -681,13 +704,24 @@ std::vector<Screen> make_screens() {
         {"CROUCH",Section::Controls,"crouch","DNTTK_CROUCH",true,"MODERN: CROUCH WALK AND CROUCH ON LANDING",
          {{"MODERN","modern","\"modern\""},{"ORIGINAL","original","\"original\""}},0},
     }};
+#ifdef __ANDROID__
+    // A phone has one full screen, no mouse and no second keyboard player.
+    // Those rows go; the renderer is the desktop's, so its rows all stay.
+    static const char* const gone[]={"display","vsync","mouse_sensitivity","invert_y","split_devices"};
+    for(Screen& screen:s)
+        screen.rows.erase(std::remove_if(screen.rows.begin(),screen.rows.end(),[](const Row& r) {
+            if(!r.key) return false;
+            for(const char* k:gone) if(!std::strcmp(r.key,k)) return true;
+            return false;
+        }),screen.rows.end());
+#endif
     return s;
 }
 
 struct Item {const char* label;int guest_sub;int screen;};
 // OPTIONS: the original SOUND (its handler's own return value), then ours.
-const Item options_items[]={{"SOUND",-1,4},{"CONTROLS",-1,0},{"DISPLAY",-1,1},{"GAMEPLAY",-1,2},{"ADVANCED",-1,3}};
-constexpr int option_count=5;
+const Item options_items[]={{"SOUND",-1,4},{"CONTROLS",-1,0},{"DISPLAY",-1,1},{"VIDEO",-1,6},{"GAMEPLAY",-1,2},{"ADVANCED",-1,3}};
+constexpr int option_count=6;
 
 // Recursive: a pad read inside one of our guest calls comes back into
 // game_menu_input on this thread; it then leaves the keys for the next read.
@@ -2444,6 +2478,7 @@ void move(int dir) {
     }
     sound(1);
 }
+void commit_screen(int s);
 int row_of(int s,const char* key) {
     for(size_t i=0;i<screens[s].rows.size();++i) if(screens[s].rows[i].key && !std::strcmp(screens[s].rows[i].key,key)) return (int)i;
     return -1;
@@ -2470,6 +2505,8 @@ void change(int dir,uint64_t held_ms) {
     }
     if(v!=before) sound(1);
     if(v!=before && r.key && !std::strcmp(r.key,"vibration")) rumble_preview(v);   // D09C
+    // A changed row takes effect and is saved at once: no CONFIRM to remember.
+    if(v!=before) commit_screen(screen);
 }
 // D19G: rows that apply when confirmed. D19G1: FRAME RATE wherever replay
 // presentation can run (OpenGL), from any launch rate.
@@ -2502,6 +2539,10 @@ void apply_live(const Row& r,int v) {
     if(key=="fps") {fps_seen=!std::strcmp(value,"1");psx_mod_set_fps_display(fps_seen);return;}
     if(key=="vsync") psx_mod_request_vsync(!std::strcmp(value,"off") ? 0 : !std::strcmp(value,"adaptive") ? -1 : 1);
     if(key=="world_renderer" && !world_renderer_request(!std::strcmp(value,"classic"))) return;
+    if(key=="antialiasing") psx_mod_gpu_set_post(0,!std::strcmp(value,"fxaa"));
+    if(key=="ambient_occlusion") psx_mod_gpu_set_post(1,!std::strcmp(value,"on"));
+    if(key=="crt_filter") psx_mod_gpu_set_post(2,!std::strcmp(value,"curved") ? 2 : !std::strcmp(value,"flat") ? 1 : 0);
+    if(key=="texture_filter") psx_mod_gpu_set_post(3,!std::strcmp(value,"double") ? 3 : !std::strcmp(value,"sharp") ? 2 : !std::strcmp(value,"smooth") ? 1 : 0);
     // Until a change ttk_live_env() is plain getenv (an unset variable stays unset).
     if(r.env) ttk_live_env_set(r.env,value);
     if(key=="status_bars") {
@@ -2513,6 +2554,13 @@ void apply_live(const Row& r,int v) {
     else if(key=="shoulder") input_set_shoulder(input_shoulder_value(value));
     else if(key=="first_person_fov") first_person_set_fov(std::atof(value));
     else if(key=="camera_distance") camera_set_distance(std::atof(value));
+    else if(key=="output_filter") psx_mod_set_output_filter(!std::strcmp(value,"linear"));
+    else if(key=="geometry_precision" || key=="texture_precision") {
+        const char* g=ttk_live_env("DNTTK_GEOMETRY_PRECISION");
+        const char* t=ttk_live_env("DNTTK_TEXTURE_PRECISION");
+        psx_mod_set_mesh_precision(g && !std::strcmp(g,"corrected"),t && !std::strcmp(t,"corrected"));
+        psx_mod_replay_workers_refresh();
+    }
     else if(key=="display") psx_mod_request_fullscreen_mode(!std::strcmp(value,"exclusive") ? 2 : !std::strcmp(value,"borderless") ? 1 : 0);
     else if(key=="widescreen") {
         unsigned num=4,den=3;
@@ -2705,8 +2753,9 @@ void play_style_match() {
     if(!std::strcmp(style,"custom")) style_mix_keep();
     set_row(gameplay_screen,"play_style",style);
 }
-void leave_screen(bool keep) {
-    const int s=screen;
+// The page's changed rows, live and saved. keep false: nothing (the page is
+// left as it was confirmed).
+void commit_rows(int s,bool keep) {
     // D19Z14: a new PLAY STYLE, or a style's row changed by hand. Rows of this
     // page confirmed with it win over CONTROL SCHEME's own defaults.
     const int style=row_of(s,"play_style");
@@ -2754,10 +2803,16 @@ void leave_screen(bool keep) {
         else if(style_row_changed) play_style_match();
         // Replay workers are forked processes: inherit the completed preset,
         // including live marker visibility, before rendering resumed gameplay.
-        if(scheme_changed || style_scheme || marker_changed || worker_row_changed) psx_mod_replay_workers_refresh();
+        // A new grade changes LIGHTING, LIVE SHADOWS and DRAW DISTANCE, which the workers draw.
+        if(scheme_changed || style_scheme || marker_changed || worker_row_changed || graphics_changed) psx_mod_replay_workers_refresh();
         write_settings();
     }
     draft[s]=committed[s];
+}
+void commit_screen(int s) {commit_rows(s,true);}
+void leave_screen(bool keep) {
+    const int s=screen;
+    commit_rows(s,keep);
     screen=-1;cursor=0;top=0;sound(0);
     for(int i=0;i<option_count;++i) if(options_items[i].screen==s) cursor=i;
     if(s==style_screen) {   // D19Z14: back to GAMEPLAY, on the row that opened it
@@ -2772,6 +2827,7 @@ void defaults() {
     if(page==Page::SoundTest) {test_stop();return;}   // D19AI: Square / V is STOP
     if(page!=Page::Options || screen<0) return;
     for(size_t i=0;i<screens[screen].rows.size();++i) draft[screen][i]=screens[screen].rows[i].def;
+    commit_screen(screen);
     sound(0);
 }
 void confirm() {
@@ -3257,6 +3313,12 @@ bool handback_owned[2]{};
 bool game_menu_controller(unsigned seat,uint16_t buttons) {
     static uint16_t previous[2]={0xffff,0xffff};
     const bool own=controller_input(seat,buttons);
+#ifdef __ANDROID__
+    // The touch controls show a menu's buttons while a menu has the pad, and
+    // outside a level (the title's movies and screens).
+    // 2: a movie plays, and a touch anywhere skips it.
+    if(seat==0) psx_android_set_menu(own?1:gpu_display_is_depth24()?2:psx_mod_read_half(game_mode)!=1);
+#endif
     if(seat<2) {
         const uint16_t pressed=previous[seat]&~buttons;
         previous[seat]=buttons;
@@ -3946,7 +4008,7 @@ void prompts(Guest& g,const Geometry& geo,bool settings) {
     g.prompt(icon_select,"SELECT",-3*eighth,y);
     g.prompt(icon_change,"CHANGE",5-eighth,y);
     g.prompt(icon_cross,"CONFIRM",eighth-5,y);
-    g.prompt(icon_triangle,"CANCEL",3*eighth,y);
+    g.prompt(icon_triangle,"BACK",3*eighth,y);
     g.prompt(icon_square,"DEFAULT",3*eighth,geo.y0+(171*geo.h>>11)+3);
 }
 void draw_options(Guest& g,const Geometry& geo) {
@@ -3990,7 +4052,6 @@ const char* needs(const Row& r) {
     if((k=="shoulder" || k=="camera_distance" || k=="weapon_aim") && is("camera","original")) return "NEEDS CAMERA INDEPENDENT, IN ADVANCED";
     if(k=="crosshair" && is("red_dot","1")) return "RED DOT ON HIDES THE MODERN CROSSHAIR";
     if(k=="crosshair" && is("weapon_aim","original")) return "NEEDS WEAPON AIM VIEW, IN ADVANCED";
-    if((k=="internal_scale" || k=="geometry_precision" || k=="texture_precision") && is("renderer","software")) return "NEEDS BACKEND OPENGL, IN ADVANCED";
     // D41V: the lighting works at both draw distances (the light camera and
     // rooms come from the game's own walk at ORIGINAL, host_visibility.inc).
     // D41AD: LIGHTING ENHANCED draws no live shadows (the budget mode).

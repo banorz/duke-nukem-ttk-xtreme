@@ -28,7 +28,7 @@ def main(argv=None):
     p.add_argument('--display', choices=profiles.DISPLAYS, help='save how the selected profile opens; a fullscreen choice is also the F11 target')
     p.add_argument('--window-width', type=int, metavar='0|640..7680', help='save window width for the selected profile; 0 fits the display')
     p.add_argument('--output-filter', choices=profiles.OUTPUT_FILTERS, help='save how the finished image is scaled to the window')
-    p.add_argument('--vanilla', action='store_true', help='play the original game (Vanilla profile) for this launch only; plain launches are Modernized')
+    p.add_argument('--vanilla', action='store_true', help=argparse.SUPPRESS)  # developer tools only (the regression baseline); players get Modernized
     p.add_argument('--settings', action='store_true', help='open terminal settings, save and return without launching')
     p.add_argument('--show-settings', action='store_true', help='print active preferences without launching')
     p.add_argument('--reset-profile', choices=profiles.MODES, help='restore only the named profile defaults')
@@ -125,7 +125,7 @@ def main(argv=None):
     if a.power_saver:
         host_power.save(a.settings_file, a.power_saver == 'on')
     if a.settings and not sys.stdin.isatty():
-        p.error('--settings requires a terminal; use --vanilla, --renderer and --show-settings in scripts')
+        p.error('--settings requires a terminal; use --renderer and --show-settings in scripts')
     try:
         settings, notices = profiles.load(a.settings_file)
         for notice in notices:
@@ -275,7 +275,12 @@ def main(argv=None):
         if not validator.is_file():
             p.error('prepared disc missing; run tools/local/build.py first')
         try:
-            dump = disc_lab.find_valid_dump()
+            try:
+                dump = disc_lab.find_valid_dump()
+            except ValueError as exc:
+                # Nothing in the game folder: let the player point at the dump.
+                dump = None if a.headless else disc_lab.ask_for_dump(str(exc))
+                if dump is None: raise
             disc_lab.import_disc(dump, ROOT / 'disc', validator)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
@@ -315,6 +320,9 @@ def main(argv=None):
                '--presentation-state', str(profiles.presentation_state_path(a.settings_file.resolve())),
                '--headless' if a.headless else '--no-launcher']
     env = os.environ.copy()
+    # What AUTO resolution measured, for the RESOLUTION row's label (game_menu.cpp).
+    env.pop('DNTTK_AUTO_SCALE', None)
+    if auto_scale: env['DNTTK_AUTO_SCALE'] = str(auto_scale)
     # Retired action overrides must not leak from an older launch environment.
     env.pop('DNTTK_USE_VIEW', None)
     env.pop('DNTTK_MIRROR_VIEW', None)
@@ -397,6 +405,9 @@ def main(argv=None):
     env['DNTTK_SHADOW_EDGES'] = controls['shadow_edges'] if modernized else 'simple'
     env['DNTTK_MODEL_SHADOWS'] = controls['model_shadows'] if modernized else 'off'   # D41S
     env['DNTTK_GLOWS'] = controls['glows'] if modernized else 'off'
+    # The picture passes (OPTIONS > DISPLAY). A variable already set wins; Vanilla has none.
+    if modernized:
+        for key, name in profiles.PICTURE_ENV.items(): env.setdefault(name, controls[key])
     # D23X: VSYNC (the original presentation's swap interval); Vanilla keeps the runtime's.
     env['DNTTK_VSYNC'] = controls['vsync'] if modernized else 'on'
     if modernized: env.setdefault('PSX_VSYNC', profiles.VSYNC_SWAP_INTERVAL[controls['vsync']])

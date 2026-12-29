@@ -170,6 +170,12 @@ SHADOW_EDGES_MODES = ('smooth', 'simple', 'off')   # D41R: off draws no live sha
 # D41S2: 'on' is SHAPE (the planar shape), 'round' a soft disc under each enemy.
 MODEL_SHADOWS_MODES = ('on', 'round', 'off')
 GLOWS_MODES = ('on', 'off')
+# Picture passes of the hardware renderer (OPTIONS > DISPLAY, live). Additive:
+# validate_controls fills a profile that lacks them, so no schema step.
+PICTURE_MODES = {'room_echo': ('on', 'off'), 'antialiasing': ('off', 'fxaa'), 'ambient_occlusion': ('off', 'on'),
+                 'crt_filter': ('off', 'flat', 'curved'), 'texture_filter': ('nearest', 'double', 'sharp', 'smooth')}
+PICTURE_DEFAULTS = {key: modes[0] for key, modes in PICTURE_MODES.items()}
+PICTURE_ENV = {'room_echo': 'DNTTK_ROOM_REVERB', 'antialiasing': 'PSX_AA', 'ambient_occlusion': 'PSX_AO', 'crt_filter': 'PSX_CRT', 'texture_filter': 'PSX_TEXTURE_FILTER'}
 # D23X OPTIONS > DISPLAY (Modernized only; Vanilla keeps the driver vsync):
 # VSYNC. on (the default) holds the original presentation to the display's
 # refresh; off presents without waiting for it (about 10 ms less input lag at
@@ -367,6 +373,7 @@ CONTROLLER_FEELS = ('steady', 'balanced', 'quick', 'linear')
 CONTROLLER_DEFAULTS = dict(controller_run='always', controller_feel='balanced', controller_speed=200, controller_deadzone=15, controller_invert_y=False, split_devices="two-pads", vibration=100)
 DEFAULT_CONTROLS.update(SOUND_DEFAULTS)
 DEFAULT_CONTROLS.update(CONTROLLER_DEFAULTS)
+DEFAULT_CONTROLS.update(PICTURE_DEFAULTS)
 
 DEFAULT_PRESENTATION = {'renderer': 'opengl', 'internal_scale': 1, 'display': 'windowed', 'fullscreen_mode': 'borderless', 'window_width': 0, 'output_filter': 'linear'}
 # D19AG (schema 88): pad_bindings, the gamepad's buttons by position (pad_input.py).
@@ -403,6 +410,10 @@ def validate_controls(value):
         # D10H3: AUTO AIM's first build saved hitscan as duke3d.
         if value.get('aim_assist') == 'duke3d':
             value['aim_assist'] = 'hitscan'
+    if isinstance(value, dict):
+        # The picture passes: absent in older profiles, and a value this build
+        # does not know becomes the default.
+        value = {**value, **{key: value.get(key) if valid_enum(value.get(key), modes) else modes[0] for key, modes in PICTURE_MODES.items()}}
     if isinstance(value, dict):
         # D19X: recover this additive field without losing other preferences.
         fov = value.get('first_person_fov', 90)
@@ -764,6 +775,9 @@ def load(path):
                         result['profiles'][mode]['presentation'] = validate_presentation(presentation)
                     except ValueError as exc:
                         notices.append(f'{mode}: {exc} Restored presentation defaults.')
+                # The menu no longer offers the CPU renderer: a saved 'software' would
+                # leave the player stuck in it, so the file's choice is read as OpenGL.
+                result['profiles'][mode]['presentation']['renderer'] = 'opengl'
                 if isinstance(profile, dict) and isinstance(profile.get('controls'), dict):
                     if version < 93:   # D22H3B: it now replaces the pickup message; on for everyone, once
                         profile = {**profile, 'controls': {**profile['controls'], 'mission_pickups': 'on'}}
@@ -947,6 +961,7 @@ def describe(settings):
         lines.append(f"Earthquakes: {controls['earthquakes']} (on: TNT barrels and explosive vests shake the whole level, Duke Nukem 3D style)")
         lines.append(f"Lighting: {controls['dynamic_lights']} (on: Enhanced, real lights from blasts, guns, lamps and signs on the original light, the fast mode without live shadows; relit: Relit, the original light dimmed so those lights carry the scene; off: Original; Polymorph renderer only)")
         lines.append(f"Live shadows: {dict(smooth='sharp', simple='simple', off='off')[controls['shadow_edges']]} (shadows of flickering or breakable lamps, and lamp shadows on models; sharp: the exact shape of the geometry, anti-aliased; simple: faster, stepped edges; off: none, fastest; steady lamps' wall shadows are baked; Lighting Relit only)")
+        lines.append(f"Antialiasing: {controls['antialiasing']}; ambient occlusion: {controls['ambient_occlusion']}; CRT filter: {controls['crt_filter']}; texture filter: {controls['texture_filter']} (OPTIONS > DISPLAY; hardware renderer)")
         lines.append(f"Model shadows: {controls['model_shadows']}; glows: {controls['glows']} (with LIVE SHADOWS OFF: on = shapes, round = discs under enemies; halos at flames and shots in flight)")
         lines.append(f"Vsync: {controls['vsync']} (every frame rate up to the display refresh; off: about 10 ms less input lag, a window stays tear-free under a desktop compositor, fullscreen can tear; adaptive: tears only when a frame is late)")
         lines.append(f"Graphics: {controls['graphics']} (auto: a grade from the measured GPU; simple, balanced, pretty, ultra set resolution, lighting, live shadows and draw distance; custom: your own rows)")

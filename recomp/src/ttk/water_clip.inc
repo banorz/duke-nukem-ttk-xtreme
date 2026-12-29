@@ -128,6 +128,10 @@ void water_clip(CPUState* cpu) {
     static const bool write=env_int("DNTTK_WATER_WRITE",0,0,1)!=0;
     f.sky=!depth;
     Poly p{};p.source=packet;p.count=4;p.textured=true;p.actor=true;
+    // The surface ripples (the renderer moves the texture, TEX_FS v_raw 128+).
+    // Developer: DNTTK_WATER_RIPPLES=0 the still texture, as the original.
+    static const bool ripples=env_int("DNTTK_WATER_RIPPLES",1,0,1)!=0;
+    p.water=ripples;
     if(depth) {p.depth_push=32;p.depth_test_only=!write;}
     p.native_order=true;p.native_slot=clamp((int32_t)cpu->gpr[4],0,0x7ff);
     p.command=0x34000000u|(command&0x03000000u);

@@ -150,3 +150,7 @@ ehthumbs.db
 *.tmp
 *.temp
 .cache/
+
+# Launchers written by recomp/tools/local/setup_game.py (they hold local paths).
+/play.bat
+/play.sh

@@ -133,31 +133,43 @@ original game; Vanilla mode is in the original repository.
 | Graphics | The original look | GRAPHICS picks SIMPLE to ULTRA for your graphics card; ENHANCED or RELIT lighting; longer draw distance |
 | Extras | None | Duke 3D-style keys, mantling, quick kick, level map, console |
 
-## Build and play (Linux)
+## Build and play
 
-Linux is the tested platform. Windows comes later.
-
-```bash
-git clone --recurse-submodules https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp.git
-cd duke-nukem-time-to-kill-recomp
-python3 -m venv .venv
-.venv/bin/pip install -r recomp/requirements-local.txt
-```
-
-Install the compiler, CMake and graphics prerequisites from the
-[build instructions](documentation/04-build-and-run.md). Put your USA
-SLUS-00583 dump in `game/` (`.cue`/`.bin`, CloneCD `.img`/`.ccd`/`.sub`, or a
-raw MODE2/2352 image; everything in `game/` except its README is ignored by
-Git). Then:
+Nothing here runs without your own disc: the program is made by recompiling
+it, so there are no ready-made downloads. One step does everything: it checks
+the compiler, makes a Python environment, recompiles the disc and writes a
+launcher.
 
 ```bash
-.venv/bin/python recomp/tools/local/build.py --jobs 4
-python3 recomp/tools/local/run.py
+git clone --recurse-submodules https://github.com/banorz/duke-nukem-ttk-xtreme.git
+cd duke-nukem-ttk-xtreme
 ```
 
-The game starts in Modernized; `run.py --vanilla` plays the original for one
-launch. The [manual](GAME_MANUAL.md) covers controls and options. For an
-existing clone, run `git submodule update --init --recursive` first.
+**Windows.** Install Python 3.10 or newer and [MSYS2](https://www.msys2.org),
+then in the "MSYS2 MINGW64" shell:
+
+```bash
+pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-pkgconf mingw-w64-x86_64-shaderc mingw-w64-x86_64-glslang mingw-w64-x86_64-spirv-cross mingw-w64-x86_64-vulkan-headers
+```
+
+Drag your `.cue` onto `build-game.bat`, or run it and pick the file. When it
+finishes, `play.bat` opens the launch panel and the game.
+
+**Linux.** Install the compiler, CMake and graphics prerequisites from the
+[build instructions](documentation/04-build-and-run.md), then:
+
+```bash
+./build-game.sh /path/to/your-disc.cue
+./play.sh
+```
+
+**Android.** Add `--android` to either command to also build the APK. It
+needs the Android SDK and NDK and a JDK 17 or newer. The disc image is not put
+in the APK: the app asks for it on first launch.
+
+The disc must be the USA release, SLUS-00583 (`.cue`/`.bin`, CloneCD
+`.img`/`.ccd`/`.sub`, or a raw MODE2/2352 image). The first build takes a
+while. The [manual](GAME_MANUAL.md) covers controls and options.
 
 ### Optional: the optimized build
 

@@ -170,7 +170,7 @@ git clone --recurse-submodules https://github.com/banorz/duke-nukem-ttk-xtreme.g
 cd duke-nukem-ttk-xtreme
 ```
 
-**Windows.** Install Python 3.10 or newer and [MSYS2](https://www.msys2.org),
+**Windows.** Install Python 3.11 or newer and [MSYS2](https://www.msys2.org),
 then in the "MSYS2 MINGW64" shell:
 
 ```bash

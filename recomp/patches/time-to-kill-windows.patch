@@ -429,10 +429,18 @@ index 0000000..55b8aa9
 +typedef int psx_android_port_unused;
 +#endif
 diff --git a/runtime/src/crash_trace.c b/runtime/src/crash_trace.c
-index 0be528f..233faa1 100644
+index 0be528f..c747199 100644
 --- a/runtime/src/crash_trace.c
 +++ b/runtime/src/crash_trace.c
-@@ -940,7 +940,8 @@ void psx_end_program(int code) {
+@@ -38,6 +38,7 @@
+ #include <stdarg.h>   /* va_start/va_end — not pulled in transitively off Windows */
+ #include <time.h>
+ 
++#include "psx_replay_local.h"   /* psx_rl_stop_job; not reached through another header on Android */
+ #include "cpu_state.h"
+ #include "psx_bss.h"
+ #include "crash_trace.h"
+@@ -940,7 +941,8 @@ void psx_end_program(int code) {
  }
  
  void psx_crash_trace_install_handlers(void) {

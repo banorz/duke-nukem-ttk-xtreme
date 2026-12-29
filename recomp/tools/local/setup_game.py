@@ -138,6 +138,8 @@ def main():
     if a.jobs < 1: p.error('--jobs must be positive')
     if a.image is not None and not a.image.is_file(): p.error(f'no such file: {a.image}')
 
+    if sys.version_info < (3, 11):
+        raise SystemExit(f'Python 3.11 or newer is needed; this is {sys.version.split()[0]}. Start this script with a newer one.')
     step('Checking the compiler')
     path = toolchain_path()
     ensure_submodules()

@@ -743,6 +743,9 @@ static void orbit_begin(uint32_t sp) {
     yaw=wrap_yaw(yaw+delta.x*sensitivity());
     pitch=clamp_pitch(pitch+delta.z*sensitivity()*(inverted && !std::strcmp(inverted,"1")?-1:1));
     if (delta.x || delta.z) ++looks;
+    // Touch, one stick: walking with no finger on the look side levels the
+    // view again, nearly all the way within 300 ms.
+    if(f.level_view && f.active && !frozen && ticks) pitch=clamp_pitch(pitch+(rest_pitch-pitch)*(1-std::exp(-double(ticks)/(60.0*0.075))));
     if(f.shoulder!=seen_shoulder){seen_shoulder=f.shoulder;camera_pref_changed=f.sequence;}
     if(int(f.first_person)!=seen_view){seen_view=f.first_person;camera_pref_changed=f.sequence;}
     camera_persist(f.sequence,f.shoulder,f.first_person);

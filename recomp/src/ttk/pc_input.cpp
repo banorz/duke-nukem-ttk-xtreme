@@ -28,6 +28,9 @@
 #include "switch_back.h"
 extern "C" PSX_RL uint64_t s_frame_count;
 extern "C" int mdec_recently_active(uint32_t within_frames); // mdec.c (D19Z12)
+#ifdef __ANDROID__
+extern "C" int psx_android_level_view(void);   // android_port.c: the one-stick touch layout
+#endif
 
 namespace ttk {
 static SDL_Window* window;
@@ -2255,6 +2258,9 @@ void input_frame() {
         frame.command_serial=command_serial;frame.command_count=command_count;
         std::copy(commands,commands+command_count,frame.commands);frame.distance_total=distance_total;
         frame.recenter_total=recenter_total;frame.look_press_total=look_press_total;frame.shoulder=shoulder;frame.first_person=first_person;
+#ifdef __ANDROID__
+        frame.level_view=psx_android_level_view()!=0;
+#endif
         total_x += dx; total_y += dy;
         frame.total_x = total_x; frame.total_y = total_y;
         for (int i = 0; i < action_count; ++i) frame.held[i] = action_down(i);

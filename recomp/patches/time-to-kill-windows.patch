@@ -277,10 +277,10 @@ index d4859d6..067cd79 100644
          if(NOT _psx_vk_ok)
 diff --git a/runtime/src/android_port.c b/runtime/src/android_port.c
 new file mode 100644
-index 0000000..55b8aa9
+index 0000000..2726206
 --- /dev/null
 +++ b/runtime/src/android_port.c
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,152 @@
 +/* android_port.c - what the Android build needs that the desktop builds get
 + * from the host: a working directory with the game's files, a log (an app has
 + * no console) and the two desktop-only OpenGL entry points the OpenGL renderer
@@ -402,6 +402,10 @@ index 0000000..55b8aa9
 +void psx_android_window_release(void *w) { if (w) ANativeWindow_release((ANativeWindow *)w); }
 +
 +void psx_android_set_menu(int showing) { s_menu_showing = showing; }
++/* The one-stick touch layout asks the title to level the view: the player
++ * walks and no finger is on the look side. */
++static volatile int s_level_view;
++int psx_android_level_view(void) { return s_level_view; }
 +JNIEXPORT jint JNICALL Java_org_dnttk_recomp_TouchPad_nativeMenu(JNIEnv *env, jclass cls) {
 +    (void)env; (void)cls;
 +    return s_menu_showing;
@@ -409,8 +413,9 @@ index 0000000..55b8aa9
 +
 +/* Sticks -32767..32767, triggers 0/1, buttons a mask of SDL gamepad buttons. */
 +JNIEXPORT void JNICALL Java_org_dnttk_recomp_TouchPad_nativeState(JNIEnv *env, jclass cls, jboolean shown,
-+        jint lx, jint ly, jint rx, jint ry, jint lt, jint rt, jint buttons) {
++        jint lx, jint ly, jint rx, jint ry, jint lt, jint rt, jint buttons, jboolean level) {
 +    (void)env; (void)cls;
++    s_level_view = shown && level;
 +    pthread_mutex_lock(&s_touch_lock);
 +    if (!shown) touch_detach();
 +    else if (touch_attach()) {

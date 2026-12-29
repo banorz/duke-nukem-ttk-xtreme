@@ -52,6 +52,8 @@ struct InputFrame {
     uint64_t recenter_total = 0;
     // D10C: Look Up / Down presses this epoch, so a tap between camera updates counts.
     uint64_t look_press_total = 0;
+    // Touch, one stick (Android): the view levels while this holds.
+    bool level_view = false;
     int shoulder = 0;
     // Persistent view intent, including inactive frames. Active gates actions,
     // never this preference (the eye applies only in supported camera states).

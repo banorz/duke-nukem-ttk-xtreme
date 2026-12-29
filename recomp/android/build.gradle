@@ -1,0 +1,8 @@
+// The Android package of the recompiled game. The native library is built
+// with CMake outside Gradle (tools/local/build_android.py) and staged in
+// app/libs; Gradle only packages it with the SDL activity.
+buildscript {
+    repositories { mavenCentral(); google() }
+    dependencies { classpath 'com.android.tools.build:gradle:8.7.3' }
+}
+allprojects { repositories { mavenCentral(); google() } }

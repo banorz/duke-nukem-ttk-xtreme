@@ -1,0 +1,5 @@
+app/build/
+app/libs/
+app/staged-assets/
+.gradle/
+local.properties

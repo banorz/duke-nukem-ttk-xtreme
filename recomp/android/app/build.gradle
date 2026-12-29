@@ -1,0 +1,24 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace = "org.dnttk.recomp"
+    compileSdkVersion 35
+    defaultConfig {
+        applicationId "it.banorz.xdnttk"
+        minSdkVersion 28
+        targetSdkVersion 35
+        versionCode 1
+        versionName "0.1"
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+    sourceSets.main {
+        jniLibs.srcDir 'libs'
+        assets.srcDir 'staged-assets'
+    }
+    // The library is loaded from the APK's extracted copy (SDL opens it by path).
+    packagingOptions { jniLibs { useLegacyPackaging = true } }
+    lint { abortOnError = false }
+}

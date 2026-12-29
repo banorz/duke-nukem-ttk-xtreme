@@ -102,10 +102,9 @@ extern "C" void ttk_live_env_unpack(const char* in,size_t len) {
         if(slot>=0 && now && !std::strcmp(now,value)) continue;
         ttk_live_env_set(keep(name),keep(value));
         // The picture options live in a table of the process that draws
-        // (g_psx_post, shadow_mesh.c): a replay worker is a process of its
-        // own, so the menu's change has to be repeated in it. Without this
-        // AMBIENT OCCLUSION and TEXTURE FILTER changed in the menu showed
-        // only after a restart wherever the workers draw the picture.
+        // (g_psx_post, shadow_mesh.c). A forked replay worker has a table
+        // of its own, so the menu's change is repeated in it; a worker
+        // thread shares the game's table, and the call does nothing there.
         if(!std::strcmp(name,"PSX_AA")) psx_mod_gpu_set_post(0,!std::strcmp(value,"fxaa"));
         else if(!std::strcmp(name,"PSX_AO")) psx_mod_gpu_set_post(1,!std::strcmp(value,"on"));
         else if(!std::strcmp(name,"PSX_CRT")) psx_mod_gpu_set_post(2,!std::strcmp(value,"curved") ? 2 : !std::strcmp(value,"flat") ? 1 : 0);

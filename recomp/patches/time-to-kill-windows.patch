@@ -472,10 +472,10 @@ index fdef2b6..d9f4ba0 100644
      PSXFrameRecord *r = &s_frame_history[idx];
 diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
 new file mode 100644
-index 0000000..11bad44
+index 0000000..5032857
 --- /dev/null
 +++ b/runtime/src/gl_remote.c
-@@ -0,0 +1,789 @@
+@@ -0,0 +1,788 @@
 +/* gl_remote.c - the game process's side of OpenGL in another process.
 + * See gl_remote.h and gl_remote_proto.h. Windows only. */
 +#if defined(_WIN32) || defined(__ANDROID__)
@@ -588,8 +588,7 @@ index 0000000..11bad44
 +        /* Every graphics device runs in the GPU process: OpenGL by default,
 +         * another library with PSX_GPU_DEVICE (d3d12, vulkan: gpu_dev.h).
 +         * PSX_GL_REMOTE=0 puts OpenGL
-+         * back inside this process (the window is then kept one row taller
-+         * than the monitor, psx_w32_fullscreen_clone_guard). */
++         * back inside this process (developer). */
 +        on = !(e && e[0] == '0') || (dev && dev[0] && strcmp(dev, "opengl"));
 +#ifdef _WIN32
 +        glr_remote = on;
@@ -8198,10 +8197,10 @@ index 5e3df6b..4a088f8 100644
              SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
              SDL_GL_MakeCurrent(main_win, main_ctx);   /* share with the emulation context */
 diff --git a/runtime/src/shadow_mesh.c b/runtime/src/shadow_mesh.c
-index 1ba6e57..6f07284 100644
+index 1ba6e57..7e9322b 100644
 --- a/runtime/src/shadow_mesh.c
 +++ b/runtime/src/shadow_mesh.c
-@@ -69,6 +69,18 @@ int g_psx_shadow_edges = 1;
+@@ -69,6 +69,20 @@ int g_psx_shadow_edges = 1;
  int g_psx_light_budget = 0;
  void psx_mod_gpu_set_light_budget(int on) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_light_budget, on ? 1 : 0, __ATOMIC_RELAXED); }
  void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
@@ -8212,7 +8211,9 @@ index 1ba6e57..6f07284 100644
 +void gr_set_texture_filter(int bilinear);
 +int g_psx_post[3] = { -1, -1, -1 };
 +void psx_mod_gpu_set_post(int what, int value) {
-+    if (psx_rl_worker) return;
++    /* A worker thread shares this table and carries older settings; a forked
++     * worker (PSX_RW_BACKEND=fork) has a table of its own to bring up to date. */
++    if (psx_rl_worker == PSX_RL_THREAD) return;
 +    if (what == 3) { gr_set_texture_filter(value == 3 ? 3 : value == 2 ? 2 : value ? 1 : 0); return; }
 +    if (what < 0 || what > 2) return;
 +    __atomic_store_n(&g_psx_post[what], value < 0 ? 0 : value > 2 ? 2 : value, __ATOMIC_RELAXED);
@@ -8221,10 +8222,10 @@ index 1ba6e57..6f07284 100644
  /* ---- D23O part 2: shadow classes, one table for every renderer instance ----
   * D41F2 classified each (light, receiving triangle) pair as wholly lit, wholly
 diff --git a/runtime/src/spu.c b/runtime/src/spu.c
-index b649bb7..782aedd 100644
+index b649bb7..f4eeb0b 100644
 --- a/runtime/src/spu.c
 +++ b/runtime/src/spu.c
-@@ -127,6 +127,82 @@ static inline void voice_gain_glide(void) {
+@@ -127,6 +127,83 @@ static inline void voice_gain_glide(void) {
      else                       s_voice_gain = (s_voice_gain - target > step) ? s_voice_gain - step : target;
  }
  
@@ -8252,6 +8253,7 @@ index b649bb7..782aedd 100644
 +static float rr_dry_lp[2];
 +static int   rr_used = 0, rr_quiet = 0;
 +void spu_set_room_reverb(float wet, float feedback, float damp, float muffle) {
++    if (psx_rl_worker) return;   /* a redraw never changes the sound */
 +    s_rr_t_wet = wet < 0.0f ? 0.0f : wet > 1.0f ? 1.0f : wet;
 +    s_rr_t_fb = feedback < 0.0f ? 0.0f : feedback > 0.97f ? 0.97f : feedback;
 +    s_rr_t_damp = damp < 0.0f ? 0.0f : damp > 0.95f ? 0.95f : damp;
@@ -8307,7 +8309,7 @@ index b649bb7..782aedd 100644
  static uint16_t noise_lfsr;   /* self-seeds from 0 via the xor-1 parity term */
  static int32_t  noise_timer;
  
-@@ -1159,6 +1235,7 @@ void spu_render(int16_t* out_stereo, int frames) {
+@@ -1159,6 +1236,7 @@ void spu_render(int16_t* out_stereo, int frames) {
                  mix_r += wet_r;
              }
  
@@ -8315,7 +8317,7 @@ index b649bb7..782aedd 100644
              mix_l = clamp16(mix_l);
              mix_r = clamp16(mix_r);
              mix_l = ((int32_t)mix_l * main_l) >> 15;
-@@ -1270,6 +1347,7 @@ void spu_render(int16_t* out_stereo, int frames) {
+@@ -1270,6 +1348,7 @@ void spu_render(int16_t* out_stereo, int frames) {
                  rev_send_l = (int32_t)(((int64_t)rev_send_l * s_voice_gain) >> 16);
                  rev_send_r = (int32_t)(((int64_t)rev_send_r * s_voice_gain) >> 16);
              }

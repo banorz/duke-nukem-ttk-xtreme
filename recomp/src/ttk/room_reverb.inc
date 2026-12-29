@@ -129,6 +129,9 @@ static void room_reverb_level(uint32_t table,uint32_t rooms,uint32_t level,bool 
     room_echo=keep;
 }
 static void room_reverb_tick() {
+    // The room is measured and the sound set by the game alone: a redraw
+    // worker shares room_echo and the sound chip, and must leave both.
+    if(psx_rl_worker) return;
     // SOUND > REVERB (DNTTK_ROOM_REVERB, read live): off or 0 leaves the
     // sounds dry, as the original; log (developer) prints each new room.
     const char* set=ttk_live_env("DNTTK_ROOM_REVERB");

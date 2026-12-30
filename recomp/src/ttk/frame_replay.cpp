@@ -601,6 +601,7 @@ struct Frame {
     float late_yaw[max_jobs];   // diagnostic: late view yaw used (degrees), 999 none
     int16_t logo_shown[max_jobs]; // D17U2 diagnostic: the loading logo angle a redraw shows
     double target[max_jobs];    // late camera: the present (ms) this redraw is for
+    double pose[max_jobs];      // the game time (host clock ms of its frames) this redraw shows
     double submit_ms[max_jobs]; // late camera: when it was submitted (ms), 0 once seen ready
     // D10G3: the camera this redraw shows (eye, forward x4096) when the late
     // view owned it; the shot reads it once the redraw is presented.
@@ -979,6 +980,20 @@ void update_world_delay(double now_ms,double period_ms) {
     if(world_delay_fixed || pair_age_count<8) return;
     world_draw_init();
     world_delay_pair=std::clamp(pair_age_p99+late_lead_ms+period_ms*world_delay_margin_scale,50.0,90.0);
+    {
+        // Where the game's own update takes most of its frame (a phone: 22 ms
+        // of the 33) a pair is usually complete later than 90 ms allow, and
+        // more than half the pictures were asked for a time the game had not
+        // reached: they showed the newest frame again and the world moved in
+        // steps of 140 ms at 60 pictures a second. The delay follows what 95
+        // pairs in 100 need there (up to 170 ms); the 99th still only to 90,
+        // so one long update in four seconds does not hold the world back.
+        const unsigned n=std::min(pair_age_count,128u);
+        double sorted[128];std::copy(pair_age_samples,pair_age_samples+n,sorted);
+        std::sort(sorted,sorted+n);
+        const double usual=sorted[(n-1)*95/100]+late_lead_ms+period_ms*world_delay_margin_scale;
+        world_delay_pair=std::clamp(std::max(world_delay_pair,usual),50.0,170.0);
+    }
     world_delay_wanted=world_delay_pair-world_fp_extrap();
     world_delay_ms+=std::clamp(world_delay_wanted-world_delay_ms,-dt*0.03,dt*0.10);
 }
@@ -1849,6 +1864,23 @@ void capture(CPUState* cpu,int kind) {
     // D19O: menu images (game mode 0) keep the last redraw on screen through
     // a reset; see menu_alone.
     const bool menu=kind!=gameplay_image && psx_mod_read_half(game_mode)==0;
+    // A game that does not keep its rate (a phone at 20 to 26 updates a second
+    // for 30) falls behind the host clock by 100 ms several times a second,
+    // and each time the timeline was reset: the game's own picture came up,
+    // newer than the in-between ones, then they began again from further
+    // back. The frames' clock now takes what is beyond 60 ms at once, the
+    // timeline whole: the pair that spans it lasts that much longer on screen
+    // and the game is seen running slower, which is what it does. Only a
+    // real break (half a second: a pause, the app in the background) resets.
+    static uint64_t slips=0;
+    if(continuous_timeline() && epoch==load_epoch && field>=field0 && !timeline_clock_reset && !switched) {
+        const double error=host_now-(host0+(double)(field-field0)*(1000.0/59.94));
+        if(std::fabs(error)>60.0 && std::fabs(error)<=500.0) {
+            // Not back to before the frame the last one got (33 ms a frame less 30 stays forward).
+            host0+=error>0 ? error-60.0 : std::max(error+60.0,-30.0);
+            if(++slips<=4 || slips%256==0) std::fprintf(stderr,"[TTK timeline] the game is %.0f ms %s the clock: its pictures follow it (%llu times)\n",std::fabs(error),error>0?"behind":"ahead of",(unsigned long long)slips);
+        }
+    }
     if(epoch!=load_epoch || field<field0 || timeline_clock_reset || switched || std::fabs(host_now-(host0+(double)(field-field0)*(1000.0/59.94)))>100.0) {
         reset_timeline(menu && last_menu && epoch==load_epoch); load_epoch=epoch; field0=field;
         host0=host_now; timeline_clock_reset=false;
@@ -2893,7 +2925,34 @@ void shown_poses(const Frame& f,int shown) {
     }
     extrap.on=false;
 }
+// PSX_PRESENT_STATS=1 (developer): does the game time on screen only go
+// forward, and by how much from one present to the next.
+void pose_stat(const Frame* f,int shown) {
+    static const bool on=[]{const char* e=std::getenv("PSX_PRESENT_STATS");return e && e[0]=='1';}();
+    if(!on) return;
+    static double last=-1e30,worst=0,step[300];static int n=0,back=0,same=0,none=0,m=0;
+    ++n;
+    if(shown==-2) ++same; else if(!f || shown<0) ++none;
+    else {
+        const double p=f->pose[shown];
+        if(last>-1e29) {
+            if(p<last-0.5) {++back;worst=std::max(worst,last-p);}
+            if(m<300) step[m++]=p-last;
+        }
+        last=p;
+    }
+    if(n<300) return;
+    std::sort(step,step+m);
+    std::fprintf(stderr,"[present stats] game time on screen: of 300 presents %d went back (most %.1f ms), %d showed the same picture again, %d had none; steps ms: least %.1f, usual %.1f, 95%% %.1f, most %.1f\n",
+        back,worst,same,none,m?step[0]:0.0,m?step[m/2]:0.0,m?step[m*95/100]:0.0,m?step[m-1]:0.0);
+    static uint64_t st0=0,pr0=0,ex0=0;
+    std::fprintf(stderr,"[present stats] timeline: world delay %.1f ms (wanted %.1f), a pair is complete %.1f ms after its first frame (99%%), lead %.1f ms; of %llu pictures asked for, %llu past the newest frame, %llu ahead of it\n",
+        world_delay_ms,world_delay_wanted,pair_age_p99,late_lead_ms,(unsigned long long)(timeline_presents-pr0),(unsigned long long)(timeline_starved-st0),(unsigned long long)(timeline_extrapolated-ex0));
+    st0=timeline_starved;pr0=timeline_presents;ex0=timeline_extrapolated;
+    n=back=same=none=m=0;worst=0;
+}
 void trace(const PSXModPresentInfo* info,double alpha,const Frame* f,int shown,bool drawn) {
+    pose_stat(f,shown);
     if(f && shown>=0) {
         shown_view_state.ok=f->view_ok[shown];
         if(shown_view_state.ok) {
@@ -3023,7 +3082,7 @@ int timeline_provider(const PSXModPresentInfo* info) {
         const int i=f->njobs++;
         f->alpha[i]=(float)alpha;f->jobs[i]=job;f->failed[i]=false;f->submitted[i]=true;
         f->shows[i]=submitted_menu; f->shows_rev[i]=submitted_rev;
-        f->target[i]=t;f->look_time[i]=look_ms;f->late_yaw[i]=last_late_yaw;f->submit_ms[i]=now_ms;++late_jit;
+        f->target[i]=t;f->pose[i]=f->time_ms+alpha*(next->time_ms-f->time_ms);f->look_time[i]=look_ms;f->late_yaw[i]=last_late_yaw;f->submit_ms[i]=now_ms;++late_jit;
     }
     if(!info->due) {
         const double next_ms=1000.0*info->next_deadline/info->frequency;

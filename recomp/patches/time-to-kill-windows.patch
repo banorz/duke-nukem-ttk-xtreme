@@ -669,10 +669,10 @@ index fdef2b6..d9f4ba0 100644
      PSXFrameRecord *r = &s_frame_history[idx];
 diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
 new file mode 100644
-index 0000000..5cc2676
+index 0000000..5925b55
 --- /dev/null
 +++ b/runtime/src/gl_remote.c
-@@ -0,0 +1,869 @@
+@@ -0,0 +1,874 @@
 +/* gl_remote.c - the game process's side of OpenGL in another process.
 + * See gl_remote.h and gl_remote_proto.h. Windows only. */
 +#if defined(_WIN32) || defined(__ANDROID__)
@@ -896,8 +896,9 @@ index 0000000..5cc2676
 +    if (atomic_load(&c->ch->server_sleeping)) SetEvent(c->ev_cmd);
 +}
 +#ifndef _WIN32
-+/* PSX_GPU_DEV_STATS=1: the calls that wait for an answer, by command. */
-+static _Atomic uint64_t s_calls[2048], s_call_ns, s_call_n;
++/* PSX_GPU_DEV_STATS=2: the calls of the context that shows the pictures (the
++ * game's thread) that wait for an answer, by command. */
++static _Atomic uint64_t s_calls[2048], s_calls_ns[2048], s_call_ns, s_call_n;
 +static uint64_t stat_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 +static int stat_on(void) {
 +    static int on = -1;
@@ -911,9 +912,9 @@ index 0000000..5cc2676
 +    char line[600];
 +    int at = snprintf(line, sizeof line, "psxrecomp: 120 pictures: %.1f waiting calls a picture, %.2f ms waited a picture;",
 +                      (double)atomic_exchange(&s_call_n, 0) / 120.0, (double)atomic_exchange(&s_call_ns, 0) / 120e6);
-+    for (int op = 0; op < 2048 && at < 560; op++) {
-+        const uint64_t n = atomic_exchange(&s_calls[op], 0);
-+        if (n >= 60) at += snprintf(line + at, sizeof line - (size_t)at, " op %d x%.1f", op, (double)n / 120.0);
++    for (int op = 0; op < 2048 && at < 540; op++) {
++        const uint64_t n = atomic_exchange(&s_calls[op], 0), ns = atomic_exchange(&s_calls_ns[op], 0);
++        if (n >= 30) at += snprintf(line + at, sizeof line - (size_t)at, " op %d x%.1f %.2f ms", op, (double)n / 120.0, (double)ns / 120e6);
 +    }
 +    fprintf(stderr, "%s\n", line);
 +}
@@ -921,7 +922,7 @@ index 0000000..5cc2676
 +static uint64_t call_on(GlrCtx *c) {
 +    if (!c || c->next == c->tail) return 0;
 +#ifndef _WIN32
-+    const int stats = stat_on();
++    const int stats = stat_on() && c->swaps_sent;
 +    const uint64_t t0 = stats ? stat_now() : 0;
 +    const uint32_t op = GLR_HDR_OP(*(uint64_t *)(c->ring + c->tail));
 +    if (stats && op < 2048) atomic_fetch_add(&s_calls[op], 1);
@@ -936,9 +937,10 @@ index 0000000..5cc2676
 +    }
 +#ifndef _WIN32
 +    if (stats) {
-+        atomic_fetch_add(&s_call_ns, stat_now() - t0);
++        const uint64_t ns = stat_now() - t0;
++        atomic_fetch_add(&s_call_ns, ns);
 +        atomic_fetch_add(&s_call_n, 1);
-+        if (op == GLR_H_SWAP) stat_report();
++        if (op < 2048) atomic_fetch_add(&s_calls_ns[op], ns);
 +    }
 +#endif
 +    return c->ch->answer;
@@ -1446,6 +1448,9 @@ index 0000000..5cc2676
 +    t_show_after = 0;
 +    glr_send();
 +    c->swaps_sent++;
++#ifndef _WIN32
++    if (stat_on()) stat_report();
++#endif
 +}
 +void psx_display_show_after(uint64_t t) { t_show_after = t; }
 +int64_t psx_display_late(void) { return t_cur ? atomic_load(&t_cur->ch->swap_late) : 0; }

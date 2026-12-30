@@ -7,6 +7,7 @@ NDK's CMake toolchain, the game's files staged as APK assets, then Gradle.
 Needs the Android SDK and NDK (ANDROID_HOME or the default install folder),
 a JDK 17+ (JAVA_HOME or Android Studio's), cmake, ninja and glslc on PATH.
 The disc image is never packaged: the app asks for it on first launch."""
+import re
 import argparse, os, shutil, subprocess, sys
 from pathlib import Path
 
@@ -28,12 +29,21 @@ def newest_ndk(sdk):
     return found[-1]
 
 
+PLATFORM = 'android-29'
+
+
 def build_library(abi, ndk):
     out = ROOT / f'build-android-{abi.split("-")[0]}'
-    if not (out / 'build.ninja').exists():
+    # Android 10 (API 29) at least: below it the NDK emulates thread-local
+    # variables, a function call at every access (__emutls_get_address). The
+    # game's state is thread-local since the redraw workers are threads, and
+    # the emulation thread spent over 40% of its time in those calls: the game
+    # ran at two thirds of its speed where it has all the processor it needs.
+    cache = out / 'CMakeCache.txt'
+    if not (out / 'build.ninja').exists() or not re.search(rf'^ANDROID_PLATFORM:\w+={PLATFORM}$', cache.read_text(errors='replace'), re.M):
         subprocess.run(['cmake', '-S', str(ROOT), '-B', str(out), '-G', 'Ninja',
                         f'-DCMAKE_TOOLCHAIN_FILE={(ndk / "build/cmake/android.toolchain.cmake").as_posix()}',
-                        f'-DANDROID_ABI={abi}', '-DANDROID_PLATFORM=android-28', '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
+                        f'-DANDROID_ABI={abi}', f'-DANDROID_PLATFORM={PLATFORM}', '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
                         '-DPSX_DEBUG_TOOLS=ON', '-DPSX_RECOMP_UI=OFF', '-DPSX_ENABLE_VULKAN=ON', '-DPSX_NETPLAY=OFF'], check=True)
     subprocess.run(['cmake', '--build', str(out), '--target', 'psx-runtime', '--parallel', str(os.cpu_count() or 4)], check=True)
     built = next(out.glob('lib*Recompiled.so'))

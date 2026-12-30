@@ -5,7 +5,7 @@ android {
     compileSdkVersion 35
     defaultConfig {
         applicationId "it.banorz.xdnttk"
-        minSdkVersion 28
+        minSdkVersion 29
         targetSdkVersion 35
         versionCode 1
         versionName "0.1"

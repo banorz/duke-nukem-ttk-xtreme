@@ -1,3 +1,134 @@
+diff --git a/runtime/include/display_clock.h b/runtime/include/display_clock.h
+new file mode 100644
+index 0000000..307e4de
+--- /dev/null
++++ b/runtime/include/display_clock.h
+@@ -0,0 +1,125 @@
++#ifndef PSX_DISPLAY_CLOCK_H
++#define PSX_DISPLAY_CLOCK_H
++/* The display's vertical blanks, where showing a picture does not wait for
++ * one: the device draws in another process (Windows) or thread (Android), so
++ * a swap returns at once and its return says nothing about the panel. The
++ * presenter (gpu_gl_renderer.c) places each picture in its refresh by these
++ * times instead.
++ *
++ * psx_display_blank: 1 and *t, the time of a blank not returned before for
++ * this *seen (SDL_GetPerformanceCounter units); 0 when there is none new; -1
++ * when this build or device has no such clock and swap returns stand, as in
++ * the one-process OpenGL of Linux. *period: counter ticks between blanks as
++ * measured (0: not known yet). */
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++#if defined(_WIN32) || defined(__ANDROID__)
++int psx_display_blank(uint32_t *seen, uint64_t *t, uint64_t *period);
++/* The next picture this thread shows goes up no earlier than t (0: as soon as
++ * it is drawn). The game sends the picture ahead of its time and goes on;
++ * the device, which has nothing else to do, draws it and waits for the
++ * moment. Drawing takes a time that varies by more than a refresh of a fast
++ * display lasts, and a picture shown when it happens to be ready lands a
++ * refresh early or late. */
++void psx_display_show_after(uint64_t t);
++/* How long after its time the device had the last picture ready (negative:
++ * before, the usual case). 0 where there is none yet. */
++int64_t psx_display_late(void);
++#else
++static inline int psx_display_blank(uint32_t *seen, uint64_t *t, uint64_t *period) { (void)seen; (void)t; (void)period; return -1; }
++static inline void psx_display_show_after(uint64_t t) { (void)t; }
++static inline int64_t psx_display_late(void) { return 0; }
++#endif
++
++/* The device's side (define PSX_DISPLAY_DEVICE before including): the counter
++ * SDL_GetPerformanceCounter reads, without SDL. */
++#ifdef PSX_DISPLAY_DEVICE
++#if defined(_WIN32)
++#include <windows.h>
++static inline uint64_t psx_display_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (uint64_t)t.QuadPart; }
++static inline uint64_t psx_display_second(void) { static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f); return (uint64_t)f.QuadPart; }
++#else
++#include <time.h>
++static inline uint64_t psx_display_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
++static inline uint64_t psx_display_second(void) { return 1000000000ull; }
++#endif
++/* Wait for the picture's time; returns how late the device was ready for it.
++ * A time more than a tenth of a second away is not waited for. */
++static inline int64_t psx_display_wait(uint64_t t) {
++    const uint64_t ready = psx_display_now(), s = psx_display_second();
++    if (!t) return 0;
++    if (t > ready && t - ready < s / 10u) {
++#if defined(_WIN32)
++        /* A timer of the finer kind (Windows 10 1803) to half a millisecond
++         * before, then the processor's own pause: Sleep would round to the
++         * system's tick, a millisecond at best and fifteen at worst. */
++        static HANDLE timer;
++        if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
++        const uint64_t left = t - ready, guard = s / 2000u;
++        if (timer && left > guard) {
++            LARGE_INTEGER due;
++            due.QuadPart = -(LONGLONG)((left - guard) * 10000000ull / s);
++            if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, 100);
++        }
++        while (psx_display_now() < t) YieldProcessor();
++#else
++        struct timespec at;
++        at.tv_sec = (time_t)(t / 1000000000ull);
++        at.tv_nsec = (long)(t % 1000000000ull);
++        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &at, NULL) == 4 /* EINTR */) { }
++#endif
++    }
++    return (int64_t)(ready - t);
++}
++/* A device that draws before it shows (Direct3D 12, Vulkan) waits itself,
++ * right before the call that shows, and leaves here how late it was. */
++extern int64_t g_psx_swap_late;
++#endif
++
++#ifndef __cplusplus
++/* For the two sources: the last blanks' times, and the median gap of them. */
++#define PSX_BLANK_RING 64
++typedef struct PsxBlankClock {
++    _Atomic uint64_t t;        /* the latest blank */
++    _Atomic uint64_t period;   /* ticks between blanks; 0 until the ring is full */
++    _Atomic uint32_t n;        /* blanks so far */
++    uint64_t at[PSX_BLANK_RING];   /* the writer's own: the last blanks' times */
++} PsxBlankClock;
++/* The period is the span of the ring over the number of refreshes in it. That
++ * number comes from each gap against the median one, so a blank the watcher
++ * missed (a gap of two refreshes) counts as two, and the wake-up scatter of one time is spread
++ * over sixty-three gaps. A pause (the display off, the app away) starts over. */
++static inline void psx_blank_clock_note(PsxBlankClock *c, uint64_t t) {
++    const uint64_t last = c->t;
++    uint32_t n = c->n;
++    if (n && (t <= last || (c->period && t - last > 16u * c->period))) { n = 0; c->period = 0; }
++    c->at[n % PSX_BLANK_RING] = t;
++    if (n + 1u >= PSX_BLANK_RING) {
++        uint64_t g[PSX_BLANK_RING - 1];
++        const uint32_t first = (n + 1u) % PSX_BLANK_RING;
++        for (uint32_t i = 0; i + 1u < PSX_BLANK_RING; i++)
++            g[i] = c->at[(first + i + 1u) % PSX_BLANK_RING] - c->at[(first + i) % PSX_BLANK_RING];
++        for (int i = 1; i < PSX_BLANK_RING - 1; i++) { const uint64_t v = g[i]; int j = i - 1; while (j >= 0 && g[j] > v) { g[j + 1] = g[j]; j--; } g[j + 1] = v; }
++        const uint64_t usual = g[(PSX_BLANK_RING - 1) / 2], span = t - c->at[first];
++        uint64_t count = 0;   /* gap by gap: the whole span over the usual gap would round the sum of their scatter */
++        for (int i = 0; usual && i < PSX_BLANK_RING - 1; i++) count += (g[i] + usual / 2u) / usual;
++        if (count) c->period = span / count;
++    }
++    c->t = t;
++    c->n = n + 1u;
++}
++static inline int psx_blank_clock_take(PsxBlankClock *c, uint32_t *seen, uint64_t *t, uint64_t *period) {
++    const uint32_t n = c->n;
++    *period = c->period;
++    if (!n || n == *seen) return 0;
++    *seen = n;
++    *t = c->t;
++    return 1;
++}
++#endif
++#ifdef __cplusplus
++}
++#endif
++#endif
 diff --git a/runtime/include/gl_remote.h b/runtime/include/gl_remote.h
 new file mode 100644
 index 0000000..89e033a
@@ -120,8 +251,54 @@ index 0de3bb5..88bc950 100644
  /* Time to Kill D41AD: LIGHTING ENHANCED is the budget mode. While on (1), the
   * renderers draw each textured batch with the cheapest program that gives its
   * pixels: the lean one where nothing lights it, the bake alone (its chart
+diff --git a/runtime/include/present_stats.h b/runtime/include/present_stats.h
+new file mode 100644
+index 0000000..8c58b9f
+--- /dev/null
++++ b/runtime/include/present_stats.h
+@@ -0,0 +1,40 @@
++#ifndef PSX_PRESENT_STATS_H
++#define PSX_PRESENT_STATS_H
++/* PSX_PRESENT_STATS=1 (developer): how evenly the device shows pictures. Call
++ * after each one is shown; every 300 a line with the gaps between them and
++ * how many differ from the usual gap by a quarter or more. */
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#ifdef _WIN32
++#include <windows.h>
++static inline double psx_present_stat_ms(void) {
++    LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
++    return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
++}
++#else
++#include <time.h>
++static inline double psx_present_stat_ms(void) {
++    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
++    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
++}
++#endif
++static inline void psx_present_stat(const char *who) {
++    static int on = -1, n = 0;
++    static double last = 0.0, gap[300];
++    if (on < 0) { const char *e = getenv("PSX_PRESENT_STATS"); on = e && e[0] == '1'; }
++    if (!on) return;
++    const double now = psx_present_stat_ms();
++    if (last > 0.0 && now - last < 500.0) gap[n++] = now - last;
++    last = now;
++    if (n < 300) return;
++    for (int i = 1; i < n; i++) { const double v = gap[i]; int j = i - 1; while (j >= 0 && gap[j] > v) { gap[j + 1] = gap[j]; j--; } gap[j + 1] = v; }
++    const double mid = gap[n / 2];
++    int odd = 0; double sum = 0.0;
++    for (int i = 0; i < n; i++) { sum += gap[i]; if (gap[i] < 0.75 * mid || gap[i] > 1.25 * mid) odd++; }
++    fprintf(stderr, "[present stats] %s: 300 pictures, %.1f a second; gaps ms: least %.2f, 5%% %.2f, usual %.2f, 95%% %.2f, most %.2f; uneven %d\n",
++            who, 1000.0 * n / sum, gap[0], gap[n / 20], mid, gap[n - n / 20 - 1], gap[n - 1], odd);
++    fflush(stderr);
++    n = 0;
++}
++#endif
 diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
-index d4859d6..067cd79 100644
+index d4859d6..558aa07 100644
 --- a/runtime/runtime.cmake
 +++ b/runtime/runtime.cmake
 @@ -1050,12 +1050,26 @@ function(psxrecomp_add_runtime_target target)
@@ -151,10 +328,13 @@ index d4859d6..067cd79 100644
      target_link_libraries(${target} PRIVATE chdr-static)
      # audio_trace.c uses C11 atomics. Make the runtime's actual language
      # requirement explicit instead of relying on a parent project's global
-@@ -1654,6 +1668,53 @@ function(psxrecomp_add_runtime_target target)
+@@ -1653,7 +1667,55 @@ function(psxrecomp_add_runtime_target target)
+         # by opengl32; Phase 2b will load modern GL via SDL_GL_GetProcAddress.
          # iphlpapi: GetAdaptersAddresses in the launcher's netplay
          # local-address discovery (MSVC does not link it implicitly).
-         target_link_libraries(${target} PRIVATE ws2_32 iphlpapi dbghelp comdlg32 opengl32)
+-        target_link_libraries(${target} PRIVATE ws2_32 iphlpapi dbghelp comdlg32 opengl32)
++        # dxgi, dxguid: the monitor's blanks for the presenter (display_clock.h).
++        target_link_libraries(${target} PRIVATE ws2_32 iphlpapi dbghelp comdlg32 opengl32 dxgi dxguid)
 +        # PSX_GL_REMOTE=1: OpenGL in its own process (gl_remote.h), so the
 +        # redraw workers copy a process that holds no GPU.
 +        target_sources(${target} PRIVATE ${PSXRECOMP_ROOT}/runtime/src/gl_remote.c)
@@ -205,7 +385,7 @@ index d4859d6..067cd79 100644
          # Newer mingw-w64 maps clock_gettime → clock_gettime64 in libwinpthread.
          # Link it even when netplay code prefers Win32 clocks, so any residual
          # POSIX time refs (third-party / debug tools) resolve under -static.
-@@ -1674,11 +1735,53 @@ function(psxrecomp_add_runtime_target target)
+@@ -1674,11 +1736,53 @@ function(psxrecomp_add_runtime_target target)
              target_sources(${target} PRIVATE "${PSXRECOMP_ROOT}/runtime/src/psx_gl_late.c")
              target_compile_definitions(${target} PRIVATE PSX_GL_LATE=1)
          else()
@@ -261,7 +441,7 @@ index d4859d6..067cd79 100644
              recomp_resolve_gl(_psx_gl_target)
              target_link_libraries(${target} PRIVATE ${_psx_gl_target})
          else()
-@@ -1740,6 +1843,13 @@ function(psxrecomp_add_runtime_target target)
+@@ -1740,6 +1844,13 @@ function(psxrecomp_add_runtime_target target)
      # the -I never reaches the compiler, and a sysroot toolchain never had it
      # on the search path to begin with. Verify, then fall back to the inert
      # stub this block already knows how to build.
@@ -277,10 +457,10 @@ index d4859d6..067cd79 100644
          if(NOT _psx_vk_ok)
 diff --git a/runtime/src/android_port.c b/runtime/src/android_port.c
 new file mode 100644
-index 0000000..2726206
+index 0000000..c90b624
 --- /dev/null
 +++ b/runtime/src/android_port.c
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,164 @@
 +/* android_port.c - what the Android build needs that the desktop builds get
 + * from the host: a working directory with the game's files, a log (an app has
 + * no console) and the two desktop-only OpenGL entry points the OpenGL renderer
@@ -401,6 +581,18 @@ index 0000000..2726206
 +}
 +void psx_android_window_release(void *w) { if (w) ANativeWindow_release((ANativeWindow *)w); }
 +
++/* The display's blanks (display_clock.h): the activity's Choreographer names
++ * each one's time, on the clock SDL's counter reads (CLOCK_MONOTONIC, ns). */
++#include "display_clock.h"
++static PsxBlankClock s_blanks;
++JNIEXPORT void JNICALL Java_org_dnttk_recomp_GameActivity_nativeVsync(JNIEnv *env, jclass cls, jlong nanos) {
++    (void)env; (void)cls;
++    psx_blank_clock_note(&s_blanks, (uint64_t)nanos);
++}
++int psx_display_blank(uint32_t *seen, uint64_t *t, uint64_t *period) {
++    return psx_blank_clock_take(&s_blanks, seen, t, period);
++}
++
 +void psx_android_set_menu(int showing) { s_menu_showing = showing; }
 +/* The one-stick touch layout asks the title to level the view: the player
 + * walks and no finger is on the look side. */
@@ -477,10 +669,10 @@ index fdef2b6..d9f4ba0 100644
      PSXFrameRecord *r = &s_frame_history[idx];
 diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
 new file mode 100644
-index 0000000..5032857
+index 0000000..c42a3f7
 --- /dev/null
 +++ b/runtime/src/gl_remote.c
-@@ -0,0 +1,788 @@
+@@ -0,0 +1,868 @@
 +/* gl_remote.c - the game process's side of OpenGL in another process.
 + * See gl_remote.h and gl_remote_proto.h. Windows only. */
 +#if defined(_WIN32) || defined(__ANDROID__)
@@ -492,7 +684,13 @@ index 0000000..5032857
 +#include <stdlib.h>
 +#include <string.h>
 +#ifdef _WIN32
++#define COBJMACROS
 +#include <windows.h>
++#endif
++#define PSX_DISPLAY_DEVICE
++#include "display_clock.h"
++#ifdef _WIN32
++#include <dxgi.h>
 +#if !defined(PSX_SDL3)
 +#include <SDL_syswm.h>
 +#endif
@@ -1159,8 +1357,77 @@ index 0000000..5032857
 +    }
 +    if (t_cur == (GlrCtx *)context) { (void)glr_begin(GLR_OP_glFinish, 0, 0); (void)glr_call(); t_cur = NULL; t_win = NULL; }
 +}
++/* The display's blanks (display_clock.h). Windows: a thread waits for each
++ * blank of the monitor the game's window is on (DXGI) and notes its time; the
++ * counter is the system's, so the time means the same in the device's process. */
++#ifdef _WIN32
++static PsxBlankClock s_blanks;
++static _Atomic(HWND) s_blank_wnd;
++static IDXGIOutput *blank_output(HMONITOR m) {
++    IDXGIFactory1 *fac = NULL;
++    IDXGIOutput *found = NULL;
++    if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&fac))) return NULL;
++    IDXGIAdapter1 *ad = NULL;
++    for (UINT a = 0; !found && IDXGIFactory1_EnumAdapters1(fac, a, &ad) == S_OK; a++) {
++        IDXGIOutput *out = NULL;
++        for (UINT o = 0; !found && IDXGIAdapter1_EnumOutputs(ad, o, &out) == S_OK; o++) {
++            DXGI_OUTPUT_DESC d;
++            if (SUCCEEDED(IDXGIOutput_GetDesc(out, &d)) && d.Monitor == m) found = out;
++            else IDXGIOutput_Release(out);
++        }
++        IDXGIAdapter1_Release(ad);
++    }
++    IDXGIFactory1_Release(fac);
++    return found;
++}
++static DWORD WINAPI blank_thread(LPVOID unused) {
++    (void)unused;
++    IDXGIOutput *out = NULL;
++    HMONITOR on = NULL;
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
++    for (;;) {
++        const HWND w = atomic_load(&s_blank_wnd);
++        const HMONITOR m = w ? MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) : NULL;
++        if (!out || m != on) {
++            if (out) IDXGIOutput_Release(out);
++            out = m ? blank_output(m) : NULL;
++            on = m;
++            if (!out) { Sleep(250); continue; }
++        }
++        if (FAILED(IDXGIOutput_WaitForVBlank(out))) {   /* the mode changed, or the monitor is off */
++            IDXGIOutput_Release(out);
++            out = NULL;
++            Sleep(100);
++            continue;
++        }
++        LARGE_INTEGER t;
++        QueryPerformanceCounter(&t);
++        psx_blank_clock_note(&s_blanks, (uint64_t)t.QuadPart);
++    }
++    return 0;
++}
++int psx_display_blank(uint32_t *seen, uint64_t *t, uint64_t *period) {
++    if (!glr_enabled()) return -1;   /* OpenGL in this process: its swap waits for the blank */
++    return psx_blank_clock_take(&s_blanks, seen, t, period);
++}
++static void blank_watch(SDL_Window *window) {
++    static int started = 0;
++    const HWND h = hwnd_of(window);
++    if (!h) return;
++    atomic_store(&s_blank_wnd, h);
++    if (!started) { started = 1; CloseHandle(CreateThread(NULL, 0, blank_thread, NULL, 0, NULL)); }
++}
++#endif
++
++#ifndef _WIN32
++int64_t g_psx_swap_late;   /* the device is in this process */
++#endif
++static _Thread_local uint64_t t_show_after;
 +void glr_SwapWindow(SDL_Window *window) {
-+    if (!glr_enabled()) { SDL_GL_SwapWindow(window); return; }
++    if (!glr_enabled()) { t_show_after = 0; SDL_GL_SwapWindow(window); return; }
++#ifdef _WIN32
++    blank_watch(window);
++#endif
 +    attach(t_cur, window);
 +    GlrCtx *c = t_cur;
 +    if (!c) return;
@@ -1174,10 +1441,14 @@ index 0000000..5032857
 +        atomic_store(&c->ch->client_waiting, 0u);
 +        if ((spins & 255u) == 0) server_alive();
 +    }
-+    (void)glr_begin(GLR_H_SWAP, 0, 0);
++    uint64_t *a = glr_begin(GLR_H_SWAP, 1, 0);
++    a[0] = t_show_after;
++    t_show_after = 0;
 +    glr_send();
 +    c->swaps_sent++;
 +}
++void psx_display_show_after(uint64_t t) { t_show_after = t; }
++int64_t psx_display_late(void) { return t_cur ? atomic_load(&t_cur->ch->swap_late) : 0; }
 +int glr_SetSwapInterval(int interval) {
 +    if (!glr_enabled()) return SDL_GL_SetSwapInterval(interval);
 +    uint64_t *c = glr_begin(GLR_H_SWAPINTERVAL, 1, 0);
@@ -1262,6 +1533,7 @@ index 0000000..5032857
 +        else gpu_dev_vulkan.exec(c->dev, op, p + 1, nargs, &c->ch->answer, c->answer, &c->ch->answer_bytes);
 +        head += (uint64_t)GLR_HDR_WORDS(p[0]) * 8u;
 +        atomic_store(&c->ch->head, head);
++        if (op == GLR_H_SWAP) atomic_store(&c->ch->swap_late, g_psx_swap_late);
 +        if (op == GLR_H_SWAP) atomic_fetch_add(&c->ch->swaps_done, 1u);
 +        if (atomic_load(&c->ch->client_waiting)) SetEvent(c->ev_answer);
 +    }
@@ -2572,10 +2844,10 @@ index 0000000..6066710
 +    main()
 diff --git a/runtime/src/gl_remote_proto.h b/runtime/src/gl_remote_proto.h
 new file mode 100644
-index 0000000..2f7f310
+index 0000000..f9b0228
 --- /dev/null
 +++ b/runtime/src/gl_remote_proto.h
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,118 @@
 +/* gl_remote_proto.h - what gl_remote.c (the game process) and
 + * gl_remote_server.c (the process that owns the GPU) share. Windows only.
 + *
@@ -2616,6 +2888,7 @@ index 0000000..2f7f310
 +    uint32_t answer_bytes;
 +    uint32_t ring_bytes;
 +    _Atomic uint32_t swaps_done;       /* pictures the server has shown: the game sends one ahead, no more */
++    _Atomic int64_t  swap_late;        /* display_clock.h: how late the last picture with a time was ready for it */
 +} GlrChan;
 +#endif
 +
@@ -2695,10 +2968,10 @@ index 0000000..2f7f310
 +#endif
 diff --git a/runtime/src/gl_remote_server.c b/runtime/src/gl_remote_server.c
 new file mode 100644
-index 0000000..2bac37c
+index 0000000..21671cb
 --- /dev/null
 +++ b/runtime/src/gl_remote_server.c
-@@ -0,0 +1,579 @@
+@@ -0,0 +1,585 @@
 +/* gl_remote_server.c - psx-gl-server.exe: the process that owns the GPU when
 + * the game runs with PSX_GL_REMOTE=1. See gl_remote.h and gl_remote_proto.h.
 + *
@@ -2719,6 +2992,10 @@ index 0000000..2bac37c
 +#include <string.h>
 +
 +#include "gl_remote_proto.h"
++#include "../include/present_stats.h"
++#define PSX_DISPLAY_DEVICE
++#include "../include/display_clock.h"
++int64_t g_psx_swap_late;
 +
 +#define GLR_SERVER
 +#include "gl_remote_gen.inc"
@@ -3092,7 +3369,7 @@ index 0000000..2bac37c
 +        break;
 +    }
 +    case GLR_H_SWAP:
-+        if (c->child) { w_SwapBuffers(c->dc); fit_child(c); }
++        if (c->child) { w_SwapBuffers(c->dc); psx_present_stat("opengl"); fit_child(c); }
 +        break;
 +    case GLR_H_SWAPINTERVAL:
 +        c->interval = (int)(int64_t)a[0];
@@ -3126,6 +3403,7 @@ index 0000000..2bac37c
 +    const uint32_t op = GLR_HDR_OP(p[0]);
 +    *head += (uint64_t)GLR_HDR_WORDS(p[0]) * 8u;
 +    atomic_store(&c->ch->head, *head);
++    if (op == GLR_H_SWAP) atomic_store(&c->ch->swap_late, g_psx_swap_late);
 +    if (op == GLR_H_SWAP) atomic_fetch_add(&c->ch->swaps_done, 1u);   /* the game sends one picture ahead (glr_SwapWindow) */
 +    if (atomic_load(&c->ch->client_waiting)) SetEvent(c->ev_answer);
 +}
@@ -3164,6 +3442,7 @@ index 0000000..2bac37c
 +        atomic_store_explicit(&s_last_op[c->k], op, memory_order_relaxed);
 +        s_last_args[c->k] = p + 1;
 +        if (s_census_path) census(op, p + 1, nargs);
++        if (op == GLR_H_SWAP && nargs >= 1 && p[1] && !s_dev) g_psx_swap_late = psx_display_wait(p[1]);
 +        if (s_dev) exec_device(c, op, p + 1, nargs);
 +        else if (op >= GLR_H_FIRST) exec_hand(c, op, p + 1, nargs);
 +        else if (!glr_exec_generated(op, p + 1, &c->ch->answer)) say("unknown command %u", op);
@@ -3565,10 +3844,10 @@ index 0000000..6216c07
 +#endif
 diff --git a/runtime/src/gpu_dev_core.h b/runtime/src/gpu_dev_core.h
 new file mode 100644
-index 0000000..be796b8
+index 0000000..030c6bb
 --- /dev/null
 +++ b/runtime/src/gpu_dev_core.h
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,278 @@
 +/* gpu_dev_core.h - what every graphics device shares (see gpu_dev.h): the
 + * OpenGL side of the objects and of a context's state.
 + *
@@ -3586,6 +3865,18 @@ index 0000000..be796b8
 +#ifndef PSX_GPU_DEV_CORE_H
 +#define PSX_GPU_DEV_CORE_H
 +
++#include "../include/present_stats.h"
++#define PSX_DISPLAY_DEVICE
++extern "C" {
++#include "../include/display_clock.h"
++}
++/* The time the picture of this swap goes up at (display_clock.h); the device
++ * calls show_wait right before the call that shows it. */
++static uint64_t s_show_after = 0;
++static void show_wait() {
++    if (s_show_after) g_psx_swap_late = psx_display_wait(s_show_after);
++    s_show_after = 0;
++}
 +#include <ctype.h>
 +#include <stdarg.h>
 +#include <stdint.h>
@@ -3837,7 +4128,7 @@ index 0000000..be796b8
 +#endif
 diff --git a/runtime/src/gpu_dev_core.inc b/runtime/src/gpu_dev_core.inc
 new file mode 100644
-index 0000000..b455b0f
+index 0000000..bac6b7b
 --- /dev/null
 +++ b/runtime/src/gpu_dev_core.inc
 @@ -0,0 +1,264 @@
@@ -4096,7 +4387,7 @@ index 0000000..b455b0f
 +    }
 +    case GLR_H_UNIFORMLOCATION: { Program *p = find(D.program, U(0)); *answer = p ? (uint64_t)(int64_t)uniform_index(p, (const char *)data) : (uint64_t)(int64_t)-1; break; }
 +    case GLR_H_BINDFRAGDATA: break;   /* the translation gives the outputs these places already */
-+    case GLR_H_SWAP: present(c, nullptr); break;
++    case GLR_H_SWAP: s_show_after = nargs >= 1 ? a[0] : 0; present(c, nullptr); s_show_after = 0; psx_present_stat("device"); break;
 +    case GLR_H_SWAPINTERVAL: c->interval = I(0); *answer = 1; break;
 +    case GLR_H_EXTENSION: *answer = 0; break;
 +    default: ONCE("command %u is not done", op); break;
@@ -4483,10 +4774,10 @@ index 0000000..6f7d001
 +#include "gpu_dev_d3d12_draw.inc"
 diff --git a/runtime/src/gpu_dev_d3d12_draw.inc b/runtime/src/gpu_dev_d3d12_draw.inc
 new file mode 100644
-index 0000000..b7e42f4
+index 0000000..788bc7a
 --- /dev/null
 +++ b/runtime/src/gpu_dev_d3d12_draw.inc
-@@ -0,0 +1,833 @@
+@@ -0,0 +1,853 @@
 +/* gpu_dev_d3d12_draw.inc - the second half of gpu_dev_d3d12.cpp: programs,
 + * states, draws, copies between targets and the window. */
 +
@@ -5179,7 +5470,27 @@ index 0000000..b7e42f4
 +        transition_raw(c->back[bi], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
 +    }
 +    flush();
++    show_wait();
 +    c->swap->Present(c->interval > 0 ? 1u : 0u, c->interval > 0 || !D.tearing ? 0u : DXGI_PRESENT_ALLOW_TEARING);
++    {
++        /* PSX_PRESENT_STATS=1 (developer): for how many of the display's
++         * refreshes each picture stayed up, by the system's own count. */
++        static int on = -1;
++        static UINT last_p = 0, last_r = 0, n = 0, held[6];
++        if (on < 0) { const char *e = getenv("PSX_PRESENT_STATS"); on = e && e[0] == '1'; }
++        DXGI_FRAME_STATISTICS st;
++        if (on && SUCCEEDED(c->swap->GetFrameStatistics(&st)) && st.PresentCount != last_p) {
++            const UINT dp = st.PresentCount - last_p, dr = st.PresentRefreshCount - last_r;
++            if (last_p && dp == 1u && dr < 64u) { held[dr < 5u ? dr : 5u]++; n++; }
++            last_p = st.PresentCount; last_r = st.PresentRefreshCount;
++            if (n >= 300u) {
++                fprintf(stderr, "[present stats] d3d12: of 300 pictures, refreshes each stayed up: none %u, one %u, two %u, three %u, four %u, more %u\n",
++                        held[0], held[1], held[2], held[3], held[4], held[5]);
++                fflush(stderr);
++                n = 0; memset(held, 0, sizeof held);
++            }
++        }
++    }
 +    RECT r;
 +    if (GetClientRect(c->hwnd, &r) && r.right > 0 && r.bottom > 0 && (r.right != c->win_w || r.bottom != c->win_h)) {
 +        for (UINT i = 0; i < 2; i++) release(c->back[i]);
@@ -5322,10 +5633,10 @@ index 0000000..b7e42f4
 +extern "C" const GpuDev gpu_dev_d3d12 = {"d3d12", "Direct3D 12", "d3d12-shaders", d12_init, d12_context, d12_attach, d12_exec};
 diff --git a/runtime/src/gpu_dev_vulkan.cpp b/runtime/src/gpu_dev_vulkan.cpp
 new file mode 100644
-index 0000000..78cec08
+index 0000000..8e81fc4
 --- /dev/null
 +++ b/runtime/src/gpu_dev_vulkan.cpp
-@@ -0,0 +1,1478 @@
+@@ -0,0 +1,1479 @@
 +/* gpu_dev_vulkan.cpp - the Vulkan device of the GPU process (gpu_dev.h).
 + *
 + * PSX_GPU_DEVICE=vulkan: the renderer's commands run on Vulkan instead of
@@ -6575,6 +6886,7 @@ index 0000000..78cec08
 +    pi.swapchainCount = 1;
 +    pi.pSwapchains = &c->swap;
 +    pi.pImageIndices = &idx;
++    show_wait();
 +    const uint64_t t_pre = now_ns();
 +    r = vkQueuePresentKHR(D.queue, &pi);
 +    s_stat.present_ns += now_ns() - t_pre;
@@ -6805,10 +7117,17 @@ index 0000000..78cec08
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 21c96c9..50b9c62 100644
+index 21c96c9..8b7038c 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
-@@ -96,6 +96,7 @@
+@@ -1,5 +1,6 @@
+ #include "psx_replay_local.h"
+ #include "present_grid.h"
++#include "display_clock.h"
+ #include "replay_rate.h"
+ #if defined(__SSE2__)
+ #include <emmintrin.h>   /* D23O: light lists four at a time */
+@@ -96,6 +97,7 @@
  #undef near
  #undef far
  #endif
@@ -6816,7 +7135,7 @@ index 21c96c9..50b9c62 100644
  #include <math.h>
  #include <time.h>
  #include <stddef.h>
-@@ -736,6 +737,15 @@ void gl_set_host_bank(int second) { s_host_bank = second; }
+@@ -736,6 +738,15 @@ void gl_set_host_bank(int second) { s_host_bank = second; }
   * (gpu.c host vertex mode bit 8; TEX_FS v_raw 2). */
  static int s_host_remap = 0;
  void gl_set_host_remap(int on) { s_host_remap = on; }
@@ -6832,7 +7151,7 @@ index 21c96c9..50b9c62 100644
  /* Time to Kill D08A46: this triangle's palette is in the title's second bank,
   * its texels in VRAM (gpu.c host vertex mode bit 16; v_depth +8). */
  static int s_host_clut_bank = 0;
-@@ -2374,7 +2384,7 @@ static const char *TEX_FS =
+@@ -2374,7 +2385,7 @@ static const char *TEX_FS =
      "uniform int u_semimode;  /* PS1 blend mode; drives dual-source factors */\n"
      "uniform ivec4 u_twin;    /* texture window: mask_x, mask_y, off_x, off_y */\n"
      "uniform int u_maskset;   /* GP0(E6h) set-mask: OR bit15 into output */\n"
@@ -6841,7 +7160,7 @@ index 21c96c9..50b9c62 100644
      "uniform float u_shift;\n"
      "int vram_at(int x, int y){\n"
      "  if ((v_depth & 4) != 0) return int(texelFetch(u_foreign, ivec2(x & 1023, y & 511), 0).r);\n"
-@@ -2420,11 +2430,43 @@ static const char *TEX_FS =
+@@ -2420,11 +2431,43 @@ static const char *TEX_FS =
      "   * AND this prim's packet carried full GTE projection provenance, so the\n"
      "   * default is the PS1's affine (noperspective) mapping. */\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -6885,7 +7204,7 @@ index 21c96c9..50b9c62 100644
      "  } else {\n"
      "    /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base\n"
      "     * (cutout + STP authority), the neighbours lie toward the sub-texel\n"
-@@ -2438,6 +2480,10 @@ static const char *TEX_FS =
+@@ -2438,6 +2481,10 @@ static const char *TEX_FS =
      "    float fx = uv.x - float(iu) - 0.5, fy = uv.y - float(iv) - 0.5;\n"
      "    int sx = fx < 0.0 ? -1 : 1, sy = fy < 0.0 ? -1 : 1;\n"
      "    fx = abs(fx); fy = abs(fy);\n"
@@ -6896,7 +7215,7 @@ index 21c96c9..50b9c62 100644
      "    int c00 = fetch_texel(iu, iv);\n"
      "    if (c00 == 0) discard;\n"
      "    int c10 = fetch_texel(iu + sx, iv);\n"
-@@ -2462,7 +2508,15 @@ static const char *TEX_FS =
+@@ -2462,7 +2509,15 @@ static const char *TEX_FS =
      "  }\n"
      "  if (u_semipass == 1 && stp == 1) discard;\n"
      "  if (u_semipass == 2 && stp == 0) discard;\n"
@@ -6913,7 +7232,7 @@ index 21c96c9..50b9c62 100644
      "#if SH_LIGHTS\n"
      "    if (v_lit != 0 && (u_nlights > 0 || u_amb != 1.0 || (u_bk_on != 0 && v_surf != 0u))) {\n"
      "      /* D41D: emitter texels (bright and strongly colored: sign letters,\n"
-@@ -2479,13 +2533,13 @@ static const char *TEX_FS =
+@@ -2479,13 +2534,13 @@ static const char *TEX_FS =
      "      /* D41AC developer view (PSX_EMITTER_VIEW=1): the emitter test's catch,\n"
      "       * magenta on the world, green on models (shading normals), over gray;\n"
      "       * 2: the texel itself, unlit. */\n"
@@ -6929,7 +7248,7 @@ index 21c96c9..50b9c62 100644
      /* Time to Kill D08A44: Duke 3D's night-vision look for a creature (its
       * palette 6 at shade 0): no light or shade, the texel's luminance inverted
       * onto a pale-lime ramp, so dark texels glow brightest. */
-@@ -2552,7 +2606,7 @@ static const char *ZPRE_FS =
+@@ -2552,7 +2607,7 @@ static const char *ZPRE_FS =
      "void main(){\n"
      "  if (v_coverage < 1.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056,0.00583715)))) >= v_coverage) discard;\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -6938,7 +7257,7 @@ index 21c96c9..50b9c62 100644
      "    if (fetch_texel(int(floor(uv.x)), int(floor(uv.y))) == 0) discard;\n"
      "  } else {\n"
      "    uv += vec2(u_shift);\n"
-@@ -4267,6 +4321,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4267,6 +4322,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
      if (clut_bank) depth += 8;
      const int remap = texpage != 0x8000 && s_host_remap;   /* D08A44 */
      if (remap) s_remap_seen = 1;
@@ -6946,7 +7265,7 @@ index 21c96c9..50b9c62 100644
  
      flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
      if (texpage != 0x8000 && !foreign) flush_pack_if_sampling(base_x, base_y, depth & 3, clut_bank ? base_x : clut_x, clut_bank ? base_y : clut_y);  /* flushes batch iff it must pack */
-@@ -4383,7 +4438,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4383,7 +4439,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              vp->tpage[0] = (uint16_t)base_x; vp->tpage[1] = (uint16_t)base_y;
              vp->clut[0] = clut_x;            vp->clut[1] = clut_y;
              for (int k = 0; k < 4; k++) vp->limits[k] = (uint8_t)lim[k];   /* 0..255 */
@@ -6955,7 +7274,7 @@ index 21c96c9..50b9c62 100644
              vp->drs[2] = (uint8_t)(semi >= 0 ? semi + 1 : 0); vp->drs[3] = (uint8_t)((s_hw_valid && !rawtex && !remap) ? 1 + s_hs_noemit : 0);
              vp->wp[0] = s_hw_valid ? s_hw[i*3+0] : 0.0f; vp->wp[1] = s_hw_valid ? s_hw[i*3+1] : 0.0f; vp->wp[2] = s_hw_valid ? s_hw[i*3+2] : 0.0f;
              vp->wn[0] = s_hn_valid ? s_hn[i*3+0] : 0.0f; vp->wn[1] = s_hn_valid ? s_hn[i*3+1] : 0.0f; vp->wn[2] = s_hn_valid ? s_hn[i*3+2] : 0.0f;
-@@ -4616,7 +4671,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
+@@ -4616,7 +4672,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
                                                        native-wide CPU present path + gr_scale() callers
                                                        need the true scale — the FBO-direct present is
                                                        unaffected since it never reads gr_scale()) */
@@ -6964,7 +7283,7 @@ index 21c96c9..50b9c62 100644
  static int  glb_texture_filter(void) { return s_tex_filter; }
  
  static void glb_set_semi_transparency(int e, int m) { s_semi_en = e; s_semi_mode = m & 3; sw_set_semi_transparency(e, m); }
-@@ -4712,7 +4767,7 @@ static void glb_set_draw_offset(int x,int y) {
+@@ -4712,7 +4768,7 @@ static void glb_set_draw_offset(int x,int y) {
   * SW @ 1× for authority, then GPU @ s_scale for present quality. */
  /* The sub-pixel / perspective override describes exactly one triangle; drop it
   * once that triangle has been submitted so a later prim can never inherit it. */
@@ -6973,7 +7292,7 @@ index 21c96c9..50b9c62 100644
  
  static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col) {
      s_lm_untex++; if (s_hw_valid) s_lm_untex_w++;
-@@ -5836,7 +5891,7 @@ static int init_gpu_raster(void) {
+@@ -5836,7 +5892,7 @@ static int init_gpu_raster(void) {
          char nvdef[128], nvdef1[128];
          /* D41AC developer PSX_EMITTER_VIEW=1: tint what the emitter test catches; 2: the raw texel. */
          const char *emv = getenv("PSX_EMITTER_VIEW");
@@ -6982,7 +7301,7 @@ index 21c96c9..50b9c62 100644
          snprintf(nvdef, sizeof nvdef, "#define NV_REMAP 0\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(nvdef1, sizeof nvdef1, "#define NV_REMAP 1\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(def, sizeof def, "#define SH_EXACT %d\n#define SH_SHADOWS %d\n#define SH_LIGHTS %d\n#define SH_REF %d\n#define SH_CLV %d\n%s", lv < 1, lv < 2, lv < 3, rf && rf[0] == '1',
-@@ -6984,6 +7039,11 @@ static void gl_perf_init(void) {
+@@ -6984,6 +7040,11 @@ static void gl_perf_init(void) {
      {
          const char *enabled = getenv("PSX_GL_PERF");
          if (enabled && enabled[0] == '0') return;
@@ -6994,7 +7313,7 @@ index 21c96c9..50b9c62 100644
      }
      if (!p_glGenQueries || !p_glBeginQuery || !p_glEndQuery || !p_glGetQueryObjectui64v) return;
      p_glGenQueries(GLPERF_NBUF, s_pf_scene_q);
-@@ -8386,7 +8446,8 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
+@@ -8386,7 +8447,8 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
  /* Copy a displayed-frame rect (native coords) of the current present path into
   * an rp texture. y is the top of the band to copy. */
  static int rp_copy_band_body(int slot, int y);
@@ -7004,7 +7323,155 @@ index 21c96c9..50b9c62 100644
  static int dev_skip_bits(void) { static int v = -1; if (v < 0) { const char *e = getenv("PSX_GL_DEV_SKIP"); v = e ? atoi(e) : 0; } return v; }
  /* D23V (Time to Kill): a redraw's wide band straight into the cache image:
   * the two margins from the wide surface and the center from the canonical
-@@ -9791,7 +9852,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
+@@ -8967,6 +9029,12 @@ static double rp_present_hz(void) {
+ static int s_rp_grid_on = -1;
+ static uint64_t s_rp_anchor_t = 0;   /* when the blank's time was last measured */
+ static int s_rp_blank_old = 0;       /* D24W4: measured before the window was away */
++static uint32_t s_rp_blank_seen = 0; /* display_clock.h: the last blank taken */
++static int s_rp_async_clock = 0;     /* the blanks come from the display's clock, not from swap returns */
++static uint64_t s_rp_show_after = 0; /* the device shows the next picture no earlier (psx_display_show_after) */
++static int s_rp_lead = 0;            /* whole refreshes the picture is sent ahead of the one it is shown in */
++static int s_rp_lead_n = 0, s_rp_lead_late = 0;
++static int64_t s_rp_lead_worst = 0;
+ /* The window is in front again. The display may be driven another way than
+  * before (the compositor in between or not), so the next measured blank is
+  * taken as it is; a quarter of the way each time needs many of them. Until
+@@ -9069,9 +9137,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+             s_rp_replays++;
+         }
+     }
++    psx_display_show_after(s_rp_show_after);
+     rp_present_slot(slot);
++    psx_display_show_after(0);   /* a present that showed nothing leaves none behind */
+     rp_dump_if_requested();
+     psx_stall_leave(stall);
++    {
++        /* PSX_PRESENT_STATS=1 (developer): how late after its time each
++         * present started, how long it took, and how many had no picture of
++         * their own to show (the one before stays up). */
++        static int on = -1, n = 0, own = 0, game = 0;
++        static double late[300], took_sum = 0.0, took_max = 0.0;
++        if (on < 0) { const char *e = getenv("PSX_PRESENT_STATS"); on = e && e[0] == '1'; }
++        if (on) {
++            const double took = (double)(SDL_GetPerformanceCounter() - now) * 1000.0 / (double)f;
++            late[n++] = (double)(now - s_rp_next_deadline) * 1000.0 / (double)f;
++            took_sum += took; if (took > took_max) took_max = took;
++            if (slot) own++; else if (s_rp_new_image) game++;
++            if (n == 300) {
++                for (int i = 1; i < n; i++) { const double v = late[i]; int j = i - 1; while (j >= 0 && late[j] > v) { late[j + 1] = late[j]; j--; } late[j + 1] = v; }
++                fprintf(stderr, "[present stats] presenter: 300 presents; started late by ms: usual %.2f, 95%% %.2f, most %.2f; took ms: mean %.2f, most %.2f; pictures: in-between %d, the game's %d, none new %d\n",
++                        late[150], late[285], late[299], took_sum / 300.0, took_max, own, game, 300 - own - game);
++                n = own = game = 0; took_sum = took_max = 0.0;
++            }
++        }
++    }
+     do s_rp_next_deadline += period; while (s_rp_next_deadline <= now);
+     /* Time to Kill D17BH: with vsync the panel's refresh and this wall-clock
+      * cadence are two clocks. A swap that waited over 1 ms returned at a
+@@ -9083,26 +9173,54 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+      * late present costs only its own refresh, never a chain of waits. */
+     s_rp_last_present_t = SDL_GetPerformanceCounter();
+     if (s_swap_interval != 0 && s_rp_host_hz >= 1.0) {
++        /* Where the device shows the picture from another process or thread
++         * the swap returns at once, and when it does wait that is for the
++         * picture before, not for a blank. The display's own clock gives the
++         * blanks there, and the refresh rate as it runs (an adaptive panel,
++         * or a window on another monitor than the one the mode names). */
++        uint64_t blank_t = 0, blank_period = 0;
++        static int clock_on = -1;   /* PSX_DISPLAY_CLOCK=0 (developer): swap returns only, as before */
++        if (clock_on < 0) { const char *e = getenv("PSX_DISPLAY_CLOCK"); clock_on = !(e && e[0] == '0'); }
++        const int clock = clock_on ? psx_display_blank(&s_rp_blank_seen, &blank_t, &blank_period) : -1;
++        if (clock >= 0 && blank_period) {
++            const double hz = (double)f / (double)blank_period;
++            if (hz >= 20.0 && hz <= 1000.0 && fabs(hz - s_rp_host_hz) > 0.002 * s_rp_host_hz) {
++                static double told = 0.0;   /* a line for a different rate, none for its last digits */
++                if (fabs(hz - told) > 0.02 * hz) {
++                    fprintf(stderr, "psxrecomp: the display refreshes %.2f times a second by its own clock (the mode said %.2f)\n", hz, s_rp_host_hz);
++                    told = hz;
++                }
++                s_rp_host_hz = hz;
++            }
++        }
++        s_rp_async_clock = clock >= 0;
+         const uint64_t refresh = (uint64_t)((double)f / s_rp_host_hz);
+-        if (s_swap_last_wait > f / 1000u) {
++        if (clock > 0 || (clock < 0 && s_swap_last_wait > f / 1000u)) {
+             /* Swap returns scatter by a millisecond or two around the blank
+              * (measured on the 180 Hz panel): move the phase a quarter of the
+              * way to each one, so the estimate settles on their mean. */
++            const uint64_t at = clock > 0 ? blank_t : s_swap_last_end;
+             s_rp_grid.refresh = refresh;
+-            present_grid_measured(&s_rp_grid, s_swap_last_end, s_rp_blank_old);
++            present_grid_measured(&s_rp_grid, at, s_rp_blank_old);
+             s_rp_blank_old = 0;
+             s_rp_vsync_anchors++;
+-            s_rp_anchor_t = s_swap_last_end;
++            s_rp_anchor_t = at;
+         }
++        /* The refresh this picture was for. A swap that waits returns in it;
++         * one that does not returns whenever the commands are written, in the
++         * next refresh when that took a little longer, and counting from
++         * there would put the picture after one refresh further on. The
++         * time the present started is in the refresh it was planned for. */
++        const uint64_t from = s_rp_async_clock ? now : s_rp_last_present_t;
+         if (rp_grid_update(target)) {
+             /* Time to Kill D23AG1: a rate that does not divide the refresh
+              * rate (120 or 144 on 180 Hz) presents in its own share of the
+              * refreshes, one or two apart, and the provider plans each
+              * picture for the refresh it is shown in
+              * (psx_mod_present_after). */
+-            s_rp_next_deadline = present_grid_next(&s_rp_grid, s_rp_last_present_t);
+-        } else if (refresh && s_rp_grid.blank && s_rp_last_present_t >= s_rp_grid.blank) {
+-            const uint64_t k = (s_rp_last_present_t - s_rp_grid.blank) / refresh;
++            s_rp_next_deadline = present_grid_next(&s_rp_grid, from) - (s_rp_async_clock ? refresh / 4u : 0u);
++        } else if (refresh && s_rp_grid.blank && (s_rp_async_clock || from >= s_rp_grid.blank)) {
++            const int64_t k = present_grid_refresh_at(&s_rp_grid, from) - s_rp_grid.number;
+             uint64_t step = s_rp_div > 1 ? (uint64_t)s_rp_div : 1u;
+             /* Time to Kill D23AG: a fixed rate whose period is a whole number
+              * of refreshes (FRAME RATE 60 on a 180 or 120 Hz panel, 90 on
+@@ -9111,7 +9229,40 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+             const double ratio = s_rp_host_hz / target;
+             const double whole = floor(ratio + 0.5);
+             if (whole > (double)step && fabs(ratio - whole) <= 0.02 * whole) step = (uint64_t)whole;
+-            s_rp_next_deadline = s_rp_grid.blank + (k + step) * refresh + refresh / 2u;
++            /* The middle of the refresh keeps a swap that waits clear of both
++             * blanks. A device that draws apart needs the time instead: the
++             * picture is sent a quarter in and has the rest to be drawn. */
++            s_rp_next_deadline = s_rp_grid.blank + (uint64_t)((k + (int64_t)step) * (int64_t)refresh) + refresh / (s_rp_async_clock ? 4u : 2u);
++        }
++        s_rp_show_after = 0;
++        if (s_rp_async_clock && refresh && s_rp_grid.blank) {
++            /* The picture is sent a quarter into a refresh and shown from the
++             * middle of it, or of one a few later: as many as the device has
++             * needed to have every picture ready a quarter before its blank.
++             * One more as soon as three of a few hundred were not; one fewer
++             * when for ten seconds all were ready a whole refresh sooner. On
++             * a 60 Hz display that is none: the device has half a refresh. */
++            const int64_t late = psx_display_late(), r = (int64_t)refresh;
++            /* Never as far as the next picture's own time: the game sends
++             * one ahead and no more, and would wait for this one to go up.
++             * So none on a display that refreshes once a picture: a picture
++             * that is late there goes up when it is drawn. */
++            const int most = s_rp_next_deadline > now ? (int)((s_rp_next_deadline - now + refresh / 2u) / refresh) - 1 : 0;
++            if (s_rp_lead > most) s_rp_lead = most > 0 ? most : 0;
++            if (late > s_rp_lead_worst || !s_rp_lead_n) s_rp_lead_worst = late;
++            if (late > r / 4) s_rp_lead_late++;
++            if (s_rp_lead_late >= 3 && s_rp_lead < most && s_rp_lead < 3) {
++                s_rp_lead++;
++                s_rp_lead_n = s_rp_lead_late = 0;
++                fprintf(stderr, "psxrecomp: pictures are sent %d refresh(es) ahead: the device needs the time to draw them\n", s_rp_lead);
++            } else if (++s_rp_lead_n >= 600) {
++                if (s_rp_lead > 0 && s_rp_lead_worst < -(r + r / 8)) {
++                    s_rp_lead--;
++                    fprintf(stderr, "psxrecomp: pictures are sent %d refresh(es) ahead\n", s_rp_lead);
++                }
++                s_rp_lead_n = s_rp_lead_late = 0;
++            }
++            s_rp_show_after = s_rp_next_deadline + refresh / 4u + (uint64_t)s_rp_lead * refresh;
+         }
+     }
+     return s_rp_next_deadline;
+@@ -9791,7 +9942,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
          gs_use_prog(s_ml_prog);
          p_glUniform1i(s_ml_uAtlas, 0);
          p_glUniform1f(s_ml_uShift, 0.5f / (float)S - 1.0f / 64.0f);
@@ -7013,7 +7480,7 @@ index 21c96c9..50b9c62 100644
          gs_bind_vao(s_ml_vao);
          p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_ml_vbo);
          p_glBufferData(PSXGL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * 3 * 12 * sizeof(float)), verts, PSXGL_STREAM_DRAW);
-@@ -10420,6 +10481,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
+@@ -10420,6 +10571,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
      s_mv_draws++;
  }
  
@@ -7022,7 +7489,7 @@ index 21c96c9..50b9c62 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10427,6 +10490,7 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10580,7 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
@@ -7030,7 +7497,7 @@ index 21c96c9..50b9c62 100644
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10542,6 +10606,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10696,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);

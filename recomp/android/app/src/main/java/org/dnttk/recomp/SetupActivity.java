@@ -72,8 +72,8 @@ public class SetupActivity extends Activity {
             new String[] { "Automatic: hidden while a gamepad is connected", "Always shown", "Off" });
         option("Touch layout", "layout", new String[] { "dual", "single" },
             new String[] { "Two sticks, as a gamepad", "One stick: dodge buttons, aim with the right thumb" });
-        option("Frame rate", "frame_rate", new String[] { "original", "60" },
-            new String[] { "30, as the original: steady", "60: smoother where the phone keeps up" });
+        option("Frame rate", "frame_rate", new String[] { "60", "original" },
+            new String[] { "60: in step with the display", "30, as the original" });
         option("Auto-aim", "aim_assist", new String[] { "original-lock", "eduke32", "hitscan", "off" },
             new String[] { "As the original game: locks on", "Soft, as EDuke32", "Bullets only", "Off" });
         option("Graphics", "graphics", new String[] { "balanced", "simple", "pretty", "ultra" },

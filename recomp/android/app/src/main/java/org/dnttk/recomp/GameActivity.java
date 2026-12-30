@@ -2,9 +2,11 @@ package org.dnttk.recomp;
 
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.os.Build;
 import android.os.Bundle;
 import android.system.Os;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.ViewGroup;
@@ -59,21 +61,25 @@ public class GameActivity extends SDLActivity {
 
     /** env.txt (KEY=VALUE lines) is the profile a desktop launch gives as environment. */
     @Override protected void onCreate(Bundle state) {
-        File env = new File(base(), "env.txt");
-        try (BufferedReader r = new BufferedReader(new FileReader(env))) {
-            for (String line; (line = r.readLine()) != null; ) {
-                int eq = line.indexOf('=');
-                if (eq <= 0 || line.startsWith("#")) continue;
-                Os.setenv(line.substring(0, eq).trim(), line.substring(eq + 1).trim(), true);
+        // env.local.txt: a developer's own additions, never packaged.
+        for (String name : new String[] { "env.txt", "env.local.txt" }) {
+            File env = new File(base(), name);
+            if (!env.exists() && name.contains("local")) continue;
+            try (BufferedReader r = new BufferedReader(new FileReader(env))) {
+                for (String line; (line = r.readLine()) != null; ) {
+                    int eq = line.indexOf('=');
+                    if (eq <= 0 || line.startsWith("#")) continue;
+                    Os.setenv(line.substring(0, eq).trim(), line.substring(eq + 1).trim(), true);
+                }
+            } catch (Exception e) {
+                Log.w("dnttk", "no " + name + ": " + e);
             }
-        } catch (Exception e) {
-            Log.w("dnttk", "no env.txt: " + e);
         }
         // Options of the app's own first screen win over the packaged profile.
         SharedPreferences prefs = getSharedPreferences(TouchPad.PREFS, MODE_PRIVATE);
         try {
             Os.setenv("DNTTK_AIM_ASSIST", prefs.getString("aim_assist", "original-lock"), true);
-            Os.setenv("DNTTK_FRAME_RATE", prefs.getString("frame_rate", "original"), true);
+            Os.setenv("DNTTK_FRAME_RATE", prefs.getString("frame_rate", "60"), true);
             String[] g = grade();
             Os.setenv("DNTTK_GRAPHICS", g[0], true);
             Os.setenv("DNTTK_LIGHTS", g[2], true);
@@ -90,11 +96,11 @@ public class GameActivity extends SDLActivity {
         if (mSurface != null) {
             SurfaceHolder holder = mSurface.getHolder();
             holder.addCallback(new SurfaceHolder.Callback() {
-                @Override public void surfaceCreated(SurfaceHolder h) { nativeSurface(h.getSurface()); }
+                @Override public void surfaceCreated(SurfaceHolder h) { rate(h.getSurface()); nativeSurface(h.getSurface()); }
                 @Override public void surfaceChanged(SurfaceHolder h, int format, int width, int height) { }
                 @Override public void surfaceDestroyed(SurfaceHolder h) { nativeSurface(null); }
             });
-            if (holder.getSurface() != null && holder.getSurface().isValid()) nativeSurface(holder.getSurface());
+            if (holder.getSurface() != null && holder.getSurface().isValid()) { rate(holder.getSurface()); nativeSurface(holder.getSurface()); }
         }
         if (mLayout != null) {
             mLayout.addView(new TouchPad(this), new ViewGroup.LayoutParams(
@@ -103,6 +109,30 @@ public class GameActivity extends SDLActivity {
     }
 
     private static native void nativeSurface(Surface surface);
+    private static native void nativeVsync(long nanos);
+
+    /** The display's refreshes, for the game to place each picture in its own (display_clock.h). */
+    private final Choreographer.FrameCallback vsync = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long nanos) {
+            try { nativeVsync(nanos); } catch (UnsatisfiedLinkError e) { /* the game's library is not loaded yet */ }
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
+    @Override protected void onResume() {
+        super.onResume();
+        Choreographer.getInstance().removeFrameCallback(vsync);
+        Choreographer.getInstance().postFrameCallback(vsync);
+    }
+    @Override protected void onPause() {
+        Choreographer.getInstance().removeFrameCallback(vsync);
+        super.onPause();
+    }
+    /** The game shows 60 pictures a second at most: an adaptive display then runs at 60 or a multiple. */
+    private static void rate(Surface surface) {
+        if (Build.VERSION.SDK_INT >= 30 && surface != null && surface.isValid()) {
+            try { surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT); } catch (Exception e) { Log.w("dnttk", "frame rate: " + e); }
+        }
+    }
 
     @Override protected void onDestroy() {
         running = false;

@@ -3844,10 +3844,10 @@ index 0000000..6216c07
 +#endif
 diff --git a/runtime/src/gpu_dev_core.h b/runtime/src/gpu_dev_core.h
 new file mode 100644
-index 0000000..030c6bb
+index 0000000..168c300
 --- /dev/null
 +++ b/runtime/src/gpu_dev_core.h
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,281 @@
 +/* gpu_dev_core.h - what every graphics device shares (see gpu_dev.h): the
 + * OpenGL side of the objects and of a context's state.
 + *
@@ -3883,7 +3883,9 @@ index 0000000..030c6bb
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#include <atomic>
 +#include <chrono>
++#include <thread>
 +#include <mutex>
 +#include <string>
 +#include <unordered_map>
@@ -3960,6 +3962,7 @@ index 0000000..030c6bb
 +/* Every object by its OpenGL name; the contexts share them. */
 +struct Objects {
 +    std::mutex lock;
++    std::atomic<int> want{0};   /* the context that shows pictures waits for the lock: the others let it pass */
 +    GLuint next_name = 1;
 +    std::unordered_map<GLuint, Tex *> tex, rbo;
 +    std::unordered_map<GLuint, Buf *> buf;
@@ -4128,10 +4131,10 @@ index 0000000..030c6bb
 +#endif
 diff --git a/runtime/src/gpu_dev_core.inc b/runtime/src/gpu_dev_core.inc
 new file mode 100644
-index 0000000..bac6b7b
+index 0000000..ddf0cea
 --- /dev/null
 +++ b/runtime/src/gpu_dev_core.inc
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,281 @@
 +/* gpu_dev_core.inc - the commands, for every graphics device (see
 + * gpu_dev.h). Included at the end of a device file, after its Tex, Buf,
 + * Program, Ctx, its Device D and the functions gpu_dev_core.h lists. */
@@ -4163,8 +4166,25 @@ index 0000000..bac6b7b
 +
 +static Fbo *fbo_for(Ctx *c, GLenum target) { return find(D.fbo, target == 0x8CA8 ? c->read_fbo : c->draw_fbo); }
 +
++/* One device, one lock, a thread a context. The lock is not fair: a render
++ * thread's context with a picture's worth of commands waiting takes it again
++ * and again, and the context that shows pictures had its few commands (the
++ * finished picture to the window, the swap) wait behind all of them: every
++ * picture went up late by however long the next one took to draw. So the
++ * showing context says that it waits, and the others stand back until it has
++ * the lock. It waits for one command of theirs at most. */
++struct DevTurn {
++    bool first;
++    explicit DevTurn(const Ctx *c) : first(DEV_SHOWS(c)) {
++        if (first) D.want.fetch_add(1, std::memory_order_acq_rel);
++        else for (unsigned spin = 0; D.want.load(std::memory_order_acquire) > 0; spin++) if (spin >= 64u) std::this_thread::yield();
++        D.lock.lock();
++        if (first) D.want.fetch_sub(1, std::memory_order_acq_rel);
++    }
++    ~DevTurn() { D.lock.unlock(); }
++};
 +static void dev_exec(Ctx *c, uint32_t op, const uint64_t *a, uint32_t nargs, uint64_t *answer, uint8_t *area, uint32_t *answer_bytes) {
-+    std::lock_guard<std::mutex> g(D.lock);
++    DevTurn turn(c);
 +    const uint8_t *data = (const uint8_t *)(a + nargs);
 +#define I(n) ((int)(int64_t)a[n])
 +#define U(n) ((uint32_t)a[n])
@@ -4774,10 +4794,10 @@ index 0000000..6f7d001
 +#include "gpu_dev_d3d12_draw.inc"
 diff --git a/runtime/src/gpu_dev_d3d12_draw.inc b/runtime/src/gpu_dev_d3d12_draw.inc
 new file mode 100644
-index 0000000..788bc7a
+index 0000000..d8b17e4
 --- /dev/null
 +++ b/runtime/src/gpu_dev_d3d12_draw.inc
-@@ -0,0 +1,853 @@
+@@ -0,0 +1,859 @@
 +/* gpu_dev_d3d12_draw.inc - the second half of gpu_dev_d3d12.cpp: programs,
 + * states, draws, copies between targets and the window. */
 +
@@ -5470,8 +5490,13 @@ index 0000000..788bc7a
 +        transition_raw(c->back[bi], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
 +    }
 +    flush();
++    /* The picture's time, and the wait of Present for the display's queue:
++     * without the device's lock, so that the render threads' contexts draw
++     * the next pictures meanwhile. The window's buffers are this context's. */
++    D.lock.unlock();
 +    show_wait();
 +    c->swap->Present(c->interval > 0 ? 1u : 0u, c->interval > 0 || !D.tearing ? 0u : DXGI_PRESENT_ALLOW_TEARING);
++    D.want.fetch_add(1); D.lock.lock(); D.want.fetch_sub(1);
 +    {
 +        /* PSX_PRESENT_STATS=1 (developer): for how many of the display's
 +         * refreshes each picture stayed up, by the system's own count. */
@@ -5624,6 +5649,7 @@ index 0000000..788bc7a
 +static bool tex_live(const Tex *t) { return t->res != nullptr; }
 +static void buf_changed(Buf *b) { b->epoch = 0; }
 +
++#define DEV_SHOWS(c) ((c)->swap != nullptr)
 +#include "gpu_dev_core.inc"
 +
 +static void d12_exec(void *ctx, uint32_t op, const uint64_t *a, uint32_t nargs, uint64_t *answer, uint8_t *area, uint32_t *answer_bytes) {
@@ -5633,10 +5659,10 @@ index 0000000..788bc7a
 +extern "C" const GpuDev gpu_dev_d3d12 = {"d3d12", "Direct3D 12", "d3d12-shaders", d12_init, d12_context, d12_attach, d12_exec};
 diff --git a/runtime/src/gpu_dev_vulkan.cpp b/runtime/src/gpu_dev_vulkan.cpp
 new file mode 100644
-index 0000000..8e81fc4
+index 0000000..a473679
 --- /dev/null
 +++ b/runtime/src/gpu_dev_vulkan.cpp
-@@ -0,0 +1,1479 @@
+@@ -0,0 +1,1491 @@
 +/* gpu_dev_vulkan.cpp - the Vulkan device of the GPU process (gpu_dev.h).
 + *
 + * PSX_GPU_DEVICE=vulkan: the renderer's commands run on Vulkan instead of
@@ -6858,14 +6884,23 @@ index 0000000..8e81fc4
 +    }
 +    uint32_t idx = 0;
 +    const uint64_t t_acq = now_ns();
++    /* A picture of the window to draw into: with every one in the queue for
++     * the display this waits for a refresh, a sixtieth of a second on a
++     * phone. Without the device's lock: the render threads' contexts draw
++     * the next pictures meanwhile, and held up for that long they had them
++     * ready too late to be shown in their turn. */
++    D.lock.unlock();
 +    VkResult r = vkAcquireNextImageKHR(D.dev, c->swap, UINT64_MAX, D.sem_acquire, VK_NULL_HANDLE, &idx);
++    D.want.fetch_add(1); D.lock.lock(); D.want.fetch_sub(1);
 +    s_stat.acquire_ns += now_ns() - t_acq;
 +#ifndef _WIN32
 +    if (r < 0 && r != VK_ERROR_OUT_OF_DATE_KHR) { c->lost = true; flush(); return; }   /* the surface is gone: made again at the next picture */
 +#endif
 +    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
 +        if (!make_swapchain(c)) { flush(); return; }
++        D.lock.unlock();
 +        r = vkAcquireNextImageKHR(D.dev, c->swap, UINT64_MAX, D.sem_acquire, VK_NULL_HANDLE, &idx);
++        D.want.fetch_add(1); D.lock.lock(); D.want.fetch_sub(1);
 +    }
 +    if (r < 0) { ONCE("no picture of the window to draw into (%d)", (int)r); flush(); return; }
 +    end_pass();
@@ -6886,7 +6921,9 @@ index 0000000..8e81fc4
 +    pi.swapchainCount = 1;
 +    pi.pSwapchains = &c->swap;
 +    pi.pImageIndices = &idx;
++    D.lock.unlock();   /* the picture's time is waited for without the lock, as above */
 +    show_wait();
++    D.want.fetch_add(1); D.lock.lock(); D.want.fetch_sub(1);
 +    const uint64_t t_pre = now_ns();
 +    r = vkQueuePresentKHR(D.queue, &pi);
 +    s_stat.present_ns += now_ns() - t_pre;
@@ -7103,6 +7140,7 @@ index 0000000..8e81fc4
 +static const char *dev_name(void) { return D.name; }
 +static const char *dev_version(void) { return "3.3 (the renderer's commands on Vulkan)"; }
 +
++#define DEV_SHOWS(c) ((c)->surface != VK_NULL_HANDLE)
 +#include "gpu_dev_core.inc"
 +
 +static void vk_exec(void *ctx, uint32_t op, const uint64_t *a, uint32_t nargs, uint64_t *answer, uint8_t *area, uint32_t *answer_bytes) {
@@ -7117,7 +7155,7 @@ index 0000000..8e81fc4
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 21c96c9..8b7038c 100644
+index 21c96c9..7612de4 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -1,5 +1,6 @@
@@ -7368,7 +7406,7 @@ index 21c96c9..8b7038c 100644
      do s_rp_next_deadline += period; while (s_rp_next_deadline <= now);
      /* Time to Kill D17BH: with vsync the panel's refresh and this wall-clock
       * cadence are two clocks. A swap that waited over 1 ms returned at a
-@@ -9083,26 +9173,54 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9083,26 +9173,55 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
       * late present costs only its own refresh, never a chain of waits. */
      s_rp_last_present_t = SDL_GetPerformanceCounter();
      if (s_swap_interval != 0 && s_rp_host_hz >= 1.0) {
@@ -7414,6 +7452,7 @@ index 21c96c9..8b7038c 100644
 +         * there would put the picture after one refresh further on. The
 +         * time the present started is in the refresh it was planned for. */
 +        const uint64_t from = s_rp_async_clock ? now : s_rp_last_present_t;
++        int every = 0;   /* the display refreshes once a picture */
          if (rp_grid_update(target)) {
              /* Time to Kill D23AG1: a rate that does not divide the refresh
               * rate (120 or 144 on 180 Hz) presents in its own share of the
@@ -7429,7 +7468,7 @@ index 21c96c9..8b7038c 100644
              uint64_t step = s_rp_div > 1 ? (uint64_t)s_rp_div : 1u;
              /* Time to Kill D23AG: a fixed rate whose period is a whole number
               * of refreshes (FRAME RATE 60 on a 180 or 120 Hz panel, 90 on
-@@ -9111,7 +9229,40 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9111,7 +9230,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              const double ratio = s_rp_host_hz / target;
              const double whole = floor(ratio + 0.5);
              if (whole > (double)step && fabs(ratio - whole) <= 0.02 * whole) step = (uint64_t)whole;
@@ -7437,10 +7476,22 @@ index 21c96c9..8b7038c 100644
 +            /* The middle of the refresh keeps a swap that waits clear of both
 +             * blanks. A device that draws apart needs the time instead: the
 +             * picture is sent a quarter in and has the rest to be drawn. */
-+            s_rp_next_deadline = s_rp_grid.blank + (uint64_t)((k + (int64_t)step) * (int64_t)refresh) + refresh / (s_rp_async_clock ? 4u : 2u);
++            /* One refresh a picture (60 on a 60 Hz phone): the display's queue
++             * keeps the order and shows each picture at the next blank, so the
++             * picture is sent right after a blank and has the whole refresh to
++             * be drawn; the device does not wait for a time. The eighth, or a
++             * millisecond and a half, clears the blank's own scatter. */
++            uint64_t into = s_rp_async_clock ? refresh / 4u : refresh / 2u;
++            every = 0;
++            if (s_rp_async_clock && step == 1u) {
++                into = refresh / 8u > f / 667u ? refresh / 8u : f / 667u;
++                if (into > refresh / 4u) into = refresh / 4u;
++                every = 1;
++            }
++            s_rp_next_deadline = s_rp_grid.blank + (uint64_t)((k + (int64_t)step) * (int64_t)refresh) + into;
 +        }
 +        s_rp_show_after = 0;
-+        if (s_rp_async_clock && refresh && s_rp_grid.blank) {
++        if (s_rp_async_clock && refresh && s_rp_grid.blank && !every) {
 +            /* The picture is sent a quarter into a refresh and shown from the
 +             * middle of it, or of one a few later: as many as the device has
 +             * needed to have every picture ready a quarter before its blank.
@@ -7471,7 +7522,7 @@ index 21c96c9..8b7038c 100644
          }
      }
      return s_rp_next_deadline;
-@@ -9791,7 +9942,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
+@@ -9791,7 +9955,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
          gs_use_prog(s_ml_prog);
          p_glUniform1i(s_ml_uAtlas, 0);
          p_glUniform1f(s_ml_uShift, 0.5f / (float)S - 1.0f / 64.0f);
@@ -7480,7 +7531,7 @@ index 21c96c9..8b7038c 100644
          gs_bind_vao(s_ml_vao);
          p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_ml_vbo);
          p_glBufferData(PSXGL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * 3 * 12 * sizeof(float)), verts, PSXGL_STREAM_DRAW);
-@@ -10420,6 +10571,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
+@@ -10420,6 +10584,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
      s_mv_draws++;
  }
  
@@ -7489,7 +7540,7 @@ index 21c96c9..8b7038c 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10427,6 +10580,7 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10593,7 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
@@ -7497,7 +7548,7 @@ index 21c96c9..8b7038c 100644
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10542,6 +10696,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10709,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);

@@ -79,7 +79,7 @@ public class GameActivity extends SDLActivity {
         SharedPreferences prefs = getSharedPreferences(TouchPad.PREFS, MODE_PRIVATE);
         try {
             Os.setenv("DNTTK_AIM_ASSIST", prefs.getString("aim_assist", "original-lock"), true);
-            Os.setenv("DNTTK_FRAME_RATE", prefs.getString("frame_rate", "60"), true);
+            Os.setenv("DNTTK_FRAME_RATE", prefs.getString("frame_rate", "original"), true);
             String[] g = grade();
             Os.setenv("DNTTK_GRAPHICS", g[0], true);
             Os.setenv("DNTTK_LIGHTS", g[2], true);

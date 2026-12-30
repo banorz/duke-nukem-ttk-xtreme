@@ -61,7 +61,10 @@ branch and adds:
 - **One renderer on several graphics devices**: OpenGL, Direct3D 12 and
   Vulkan. On Windows the device runs in its own process, `psx-gl-server.exe`.
 - **An Android port** (ARM64 and x86_64, Vulkan) with configurable touch
-  controls. Experimental: little tested on real phones.
+  controls. Experimental: little tested on real phones. It runs at the
+  original 30 pictures a second by default. FRAME RATE 60 can be chosen on the
+  first screen but does not hold on the one phone tried (Pixel 10): in busy
+  scenes the game cannot keep its speed and the picture stutters.
 - **A launch panel** to pick the graphics device and the disc image.
 - **Picture options**: FXAA, ambient occlusion, a CRT filter, a DOUBLE texture
   filter that doubles texels without blurring them, water ripples, character

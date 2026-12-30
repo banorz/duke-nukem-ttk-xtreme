@@ -720,10 +720,10 @@ index fdef2b6..d9f4ba0 100644
      PSXFrameRecord *r = &s_frame_history[idx];
 diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
 new file mode 100644
-index 0000000..4134e0c
+index 0000000..c5f0ed6
 --- /dev/null
 +++ b/runtime/src/gl_remote.c
-@@ -0,0 +1,917 @@
+@@ -0,0 +1,898 @@
 +/* gl_remote.c - the game process's side of OpenGL in another process.
 + * See gl_remote.h and gl_remote_proto.h. Windows only. */
 +#if defined(_WIN32) || defined(__ANDROID__)
@@ -1487,27 +1487,8 @@ index 0000000..4134e0c
 +    /* The picture is sent and the game goes on to the next one while the
 +     * server draws and shows this one: it waits here only for the picture
 +     * before, so one is on its way at most. */
-+#ifdef __ANDROID__
-+    /* On a phone it does not wait long. The caller is the thread the game
-+     * runs on, and with the graphics processor at its limit the picture
-+     * before is not up yet when this one is ready: waiting for it at every
-+     * picture took 270 to 490 ms of each second from the game, which then
-+     * ran slow (Pixel 10, internal scale 4x, 60 pictures). Past a short
-+     * wait this picture is left out: the screen keeps the one before for a
-+     * refresh more and the game keeps its speed. */
-+    const uint64_t wait_from = SDL_GetPerformanceCounter(), wait_most = SDL_GetPerformanceFrequency() / 500u;   /* 2 ms */
-+#endif
 +    for (unsigned spins = 0; atomic_load(&c->ch->swaps_done) != c->swaps_sent; spins++) {
 +        if (spins < 256) { YieldProcessor(); continue; }
-+#ifdef __ANDROID__
-+        if (SDL_GetPerformanceCounter() - wait_from > wait_most) {
-+            static _Atomic uint32_t left_out;
-+            const uint32_t n = atomic_fetch_add(&left_out, 1u) + 1u;
-+            if ((n & (n - 1u)) == 0) fprintf(stderr, "psxrecomp: %u pictures left out: the one before was not on screen yet\n", n);
-+            t_show_after = 0;
-+            return;
-+        }
-+#endif
 +        atomic_store(&c->ch->client_waiting, 1u);
 +        if (atomic_load(&c->ch->swaps_done) != c->swaps_sent) WaitForSingleObject(c->ev_answer, 1);
 +        atomic_store(&c->ch->client_waiting, 0u);

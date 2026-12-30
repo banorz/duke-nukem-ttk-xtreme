@@ -669,10 +669,10 @@ index fdef2b6..d9f4ba0 100644
      PSXFrameRecord *r = &s_frame_history[idx];
 diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
 new file mode 100644
-index 0000000..c42a3f7
+index 0000000..5cc2676
 --- /dev/null
 +++ b/runtime/src/gl_remote.c
-@@ -0,0 +1,868 @@
+@@ -0,0 +1,869 @@
 +/* gl_remote.c - the game process's side of OpenGL in another process.
 + * See gl_remote.h and gl_remote_proto.h. Windows only. */
 +#if defined(_WIN32) || defined(__ANDROID__)
@@ -1519,6 +1519,7 @@ index 0000000..c42a3f7
 +    for (;;) {
 +        const uint64_t *p = next_command(c, &head);
 +        if (!p) {
++            gpu_dev_vulkan.idle();   /* another context's turn at the device */
 +            for (int spin = 0; spin < 2000 && !p; spin++) { YieldProcessor(); p = next_command(c, &head); }
 +            if (!p) {
 +                atomic_store(&c->ch->server_sleeping, 1u);
@@ -2968,10 +2969,10 @@ index 0000000..f9b0228
 +#endif
 diff --git a/runtime/src/gl_remote_server.c b/runtime/src/gl_remote_server.c
 new file mode 100644
-index 0000000..21671cb
+index 0000000..dfc5639
 --- /dev/null
 +++ b/runtime/src/gl_remote_server.c
-@@ -0,0 +1,585 @@
+@@ -0,0 +1,586 @@
 +/* gl_remote_server.c - psx-gl-server.exe: the process that owns the GPU when
 + * the game runs with PSX_GL_REMOTE=1. See gl_remote.h and gl_remote_proto.h.
 + *
@@ -3429,6 +3430,7 @@ index 0000000..21671cb
 +    for (;;) {
 +        const uint64_t *p = next_command(c, &head);
 +        if (!p) {
++            if (s_dev && s_dev->idle) s_dev->idle();
 +            for (int spin = 0; spin < 4000 && !p; spin++) { YieldProcessor(); p = next_command(c, &head); }
 +            if (!p) {
 +                atomic_store(&c->ch->server_sleeping, 1u);
@@ -3789,10 +3791,10 @@ index 0000000..fe3988a
 +}
 diff --git a/runtime/src/gpu_dev.h b/runtime/src/gpu_dev.h
 new file mode 100644
-index 0000000..6216c07
+index 0000000..b17bf8d
 --- /dev/null
 +++ b/runtime/src/gpu_dev.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,52 @@
 +/* gpu_dev.h - a graphics device of the GPU process.
 + *
 + * The renderer (gpu_gl_renderer.c) is written once, against the OpenGL calls
@@ -3829,6 +3831,9 @@ index 0000000..6216c07
 +     * scalar in *answer, bytes in area (answer_bytes says how many when the
 +     * command's reply has no fixed size). */
 +    void  (*exec)(void *ctx, uint32_t op, const uint64_t *args, uint32_t nargs, uint64_t *answer, uint8_t *area, uint32_t *answer_bytes);
++    /* The calling thread's context has no command waiting: another context's
++     * turn (a context keeps the device for a run of its commands). */
++    void  (*idle)(void);
 +} GpuDev;
 +
 +#ifdef PSX_GPU_D3D12
@@ -3844,10 +3849,10 @@ index 0000000..6216c07
 +#endif
 diff --git a/runtime/src/gpu_dev_core.h b/runtime/src/gpu_dev_core.h
 new file mode 100644
-index 0000000..168c300
+index 0000000..e5243dc
 --- /dev/null
 +++ b/runtime/src/gpu_dev_core.h
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,291 @@
 +/* gpu_dev_core.h - what every graphics device shares (see gpu_dev.h): the
 + * OpenGL side of the objects and of a context's state.
 + *
@@ -3957,12 +3962,22 @@ index 0000000..168c300
 +struct Tex;
 +struct Buf;
 +struct Program;
++/* This thread has the device (gpu_dev_core.inc, dev_take). */
++static thread_local bool t_has = false;
++/* For the calls that are not commands (a new context, the window). */
++struct DevHold {
++    std::mutex &m;
++    bool took;
++    explicit DevHold(std::mutex &lock) : m(lock), took(!t_has) { if (took) m.lock(); }
++    ~DevHold() { if (took) m.unlock(); }
++};
 +struct Ctx;   /* besides its own things, a device's Ctx has the window's two targets: Tex win_color, win_ds */
 +
 +/* Every object by its OpenGL name; the contexts share them. */
 +struct Objects {
 +    std::mutex lock;
 +    std::atomic<int> want{0};   /* the context that shows pictures waits for the lock: the others let it pass */
++    std::atomic<int> waiting{0};   /* other contexts' threads waiting for it */
 +    GLuint next_name = 1;
 +    std::unordered_map<GLuint, Tex *> tex, rbo;
 +    std::unordered_map<GLuint, Buf *> buf;
@@ -4131,10 +4146,10 @@ index 0000000..168c300
 +#endif
 diff --git a/runtime/src/gpu_dev_core.inc b/runtime/src/gpu_dev_core.inc
 new file mode 100644
-index 0000000..ddf0cea
+index 0000000..39a1476
 --- /dev/null
 +++ b/runtime/src/gpu_dev_core.inc
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,305 @@
 +/* gpu_dev_core.inc - the commands, for every graphics device (see
 + * gpu_dev.h). Included at the end of a device file, after its Tex, Buf,
 + * Program, Ctx, its Device D and the functions gpu_dev_core.h lists. */
@@ -4166,25 +4181,49 @@ index 0000000..ddf0cea
 +
 +static Fbo *fbo_for(Ctx *c, GLenum target) { return find(D.fbo, target == 0x8CA8 ? c->read_fbo : c->draw_fbo); }
 +
-+/* One device, one lock, a thread a context. The lock is not fair: a render
-+ * thread's context with a picture's worth of commands waiting takes it again
-+ * and again, and the context that shows pictures had its few commands (the
-+ * finished picture to the window, the swap) wait behind all of them: every
-+ * picture went up late by however long the next one took to draw. So the
-+ * showing context says that it waits, and the others stand back until it has
-+ * the lock. It waits for one command of theirs at most. */
-+struct DevTurn {
-+    bool first;
-+    explicit DevTurn(const Ctx *c) : first(DEV_SHOWS(c)) {
++/* One device, one lock, a thread a context.
++ *
++ * A context keeps the device for a run of its commands, not for one. Taken
++ * and given back at every command, two contexts that draw at once alternated
++ * command by command: each change ends the pass the other was drawing in and
++ * begins it again, and on a phone's graphics processor, which draws a pass in
++ * tiles, every such break stores the whole picture and loads it back. A
++ * picture then took ten times as long to draw as it does alone. The run ends
++ * when the context has no command waiting (dev_idle), after RUN commands if
++ * another waits, and in the wait of a present.
++ *
++ * The context that shows pictures goes first: it says that it waits and the
++ * others give the device up at their next command. Its few commands (the
++ * finished picture to the window, the swap) used to wait behind a picture's
++ * worth of a render thread's, and every picture went up late by that long. */
++static thread_local unsigned t_run = 0;
++static void dev_take(const Ctx *c) {
++    const bool first = c && DEV_SHOWS(c);
++    enum { RUN = 4096 };
++    if (t_has && !first && (D.want.load(std::memory_order_acquire) > 0 || (t_run >= RUN && D.waiting.load(std::memory_order_acquire) > 0))) {
++        t_has = false;
++        D.lock.unlock();
++        std::this_thread::yield();
++    }
++    if (!t_has) {
 +        if (first) D.want.fetch_add(1, std::memory_order_acq_rel);
-+        else for (unsigned spin = 0; D.want.load(std::memory_order_acquire) > 0; spin++) if (spin >= 64u) std::this_thread::yield();
++        else {
++            D.waiting.fetch_add(1, std::memory_order_acq_rel);
++            for (unsigned spin = 0; D.want.load(std::memory_order_acquire) > 0; spin++) if (spin >= 64u) std::this_thread::yield();
++        }
 +        D.lock.lock();
 +        if (first) D.want.fetch_sub(1, std::memory_order_acq_rel);
++        else D.waiting.fetch_sub(1, std::memory_order_acq_rel);
++        t_has = true;
++        t_run = 0;
 +    }
-+    ~DevTurn() { D.lock.unlock(); }
-+};
++    t_run++;
++}
++static void dev_idle(void) {
++    if (t_has) { t_has = false; D.lock.unlock(); }
++}
 +static void dev_exec(Ctx *c, uint32_t op, const uint64_t *a, uint32_t nargs, uint64_t *answer, uint8_t *area, uint32_t *answer_bytes) {
-+    DevTurn turn(c);
++    dev_take(c);
 +    const uint8_t *data = (const uint8_t *)(a + nargs);
 +#define I(n) ((int)(int64_t)a[n])
 +#define U(n) ((uint32_t)a[n])
@@ -4794,7 +4833,7 @@ index 0000000..6f7d001
 +#include "gpu_dev_d3d12_draw.inc"
 diff --git a/runtime/src/gpu_dev_d3d12_draw.inc b/runtime/src/gpu_dev_d3d12_draw.inc
 new file mode 100644
-index 0000000..d8b17e4
+index 0000000..acd3e4a
 --- /dev/null
 +++ b/runtime/src/gpu_dev_d3d12_draw.inc
 @@ -0,0 +1,859 @@
@@ -5633,14 +5672,14 @@ index 0000000..d8b17e4
 +}
 +
 +static void *d12_context(int k) {
-+    std::lock_guard<std::mutex> g(D.lock);
++    DevHold g(D.lock);
 +    Ctx *c = new Ctx();
 +    c->k = k;
 +    return c;
 +}
 +
 +static int d12_attach(void *ctx, void *window) {
-+    std::lock_guard<std::mutex> g(D.lock);
++    DevHold g(D.lock);
 +    return attach((Ctx *)ctx, (HWND)window);
 +}
 +
@@ -5656,10 +5695,10 @@ index 0000000..d8b17e4
 +    dev_exec((Ctx *)ctx, op, a, nargs, answer, area, answer_bytes);
 +}
 +
-+extern "C" const GpuDev gpu_dev_d3d12 = {"d3d12", "Direct3D 12", "d3d12-shaders", d12_init, d12_context, d12_attach, d12_exec};
++extern "C" const GpuDev gpu_dev_d3d12 = {"d3d12", "Direct3D 12", "d3d12-shaders", d12_init, d12_context, d12_attach, d12_exec, dev_idle};
 diff --git a/runtime/src/gpu_dev_vulkan.cpp b/runtime/src/gpu_dev_vulkan.cpp
 new file mode 100644
-index 0000000..a473679
+index 0000000..d54f190
 --- /dev/null
 +++ b/runtime/src/gpu_dev_vulkan.cpp
 @@ -0,0 +1,1491 @@
@@ -7126,14 +7165,14 @@ index 0000000..a473679
 +}
 +
 +static void *vk_context(int k) {
-+    std::lock_guard<std::mutex> g(D.lock);
++    DevHold g(D.lock);
 +    Ctx *c = new Ctx();
 +    c->k = k;
 +    return c;
 +}
 +
 +static int vk_attach(void *ctx, void *window) {
-+    std::lock_guard<std::mutex> g(D.lock);
++    DevHold g(D.lock);
 +    return attach((Ctx *)ctx, (Win)window);
 +}
 +
@@ -7153,7 +7192,7 @@ index 0000000..a473679
 +    if (op < 2048) { s_op_ns[op] += dt; s_op_n[op]++; }
 +}
 +
-+extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec};
++extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec, dev_idle};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
 index 21c96c9..7612de4 100644
 --- a/runtime/src/gpu_gl_renderer.c

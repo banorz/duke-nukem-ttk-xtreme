@@ -457,15 +457,17 @@ index d4859d6..558aa07 100644
          if(NOT _psx_vk_ok)
 diff --git a/runtime/src/android_port.c b/runtime/src/android_port.c
 new file mode 100644
-index 0000000..0da619e
+index 0000000..8813899
 --- /dev/null
 +++ b/runtime/src/android_port.c
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,215 @@
 +/* android_port.c - what the Android build needs that the desktop builds get
 + * from the host: a working directory with the game's files, a log (an app has
 + * no console) and the two desktop-only OpenGL entry points the OpenGL renderer
 + * names. On Android the picture is drawn by the Vulkan renderer. */
 +#ifdef __ANDROID__
++#include <dlfcn.h>
++#include <unistd.h>
 +#include <math.h>
 +#include <stdatomic.h>
 +#include <stdio.h>
@@ -596,6 +598,41 @@ index 0000000..0da619e
 +}
 +
 +void psx_android_set_menu(int showing) { s_menu_showing = showing; }
++
++/* The processor's speed follows the game (Android's performance hints, ADPF).
++ *
++ * A phone's governor sets each core's clock by how busy that core was. The
++ * game's thread works in bursts between waits and the scheduler moves it
++ * among the cores, so none looks busy: on a Pixel 10 the cores stood at 0.9
++ * of 3.0 GHz while the game's own update took 650 to 900 ms of every second
++ * and it ran at half its speed. Told what a frame should take (one field of
++ * the console's 60) and what each took, the system raises the clock when
++ * the game is late and lowers it when it has time to spare.
++ *
++ * The functions are Android 13's (API 33), looked up at run time: the app
++ * runs from Android 10. */
++void psx_android_frame_work(uint64_t ns) {
++    static int state;   /* 0 not tried, 1 on, -1 not there */
++    static void *session;
++    static int (*report)(void *, int64_t);
++    if (state < 0) return;
++    if (!state) {
++        state = -1;
++        void *lib = dlopen("libandroid.so", RTLD_NOW);
++        if (!lib) return;
++        void *(*manager)(void) = (void *(*)(void))dlsym(lib, "APerformanceHint_getManager");
++        void *(*create)(void *, const int32_t *, size_t, int64_t) =
++            (void *(*)(void *, const int32_t *, size_t, int64_t))dlsym(lib, "APerformanceHint_createSession");
++        report = (int (*)(void *, int64_t))dlsym(lib, "APerformanceHint_reportActualWorkDuration");
++        void *m = manager && create && report ? manager() : NULL;
++        const int32_t tid = (int32_t)gettid();
++        session = m ? create(m, &tid, 1, 16683333) : NULL;
++        fprintf(stderr, "psxrecomp: performance hints %s\n", session ? "on (the game's thread, 16.7 ms a frame)" : "not available");
++        if (!session) return;
++        state = 1;
++    }
++    report(session, ns ? (int64_t)ns : 1);
++}
 +/* The one-stick touch layout asks the title to level the view: the player
 + * walks and no finger is on the look side. */
 +static volatile int s_level_view;
@@ -683,10 +720,10 @@ index fdef2b6..d9f4ba0 100644
      PSXFrameRecord *r = &s_frame_history[idx];
 diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
 new file mode 100644
-index 0000000..5925b55
+index 0000000..4134e0c
 --- /dev/null
 +++ b/runtime/src/gl_remote.c
-@@ -0,0 +1,874 @@
+@@ -0,0 +1,917 @@
 +/* gl_remote.c - the game process's side of OpenGL in another process.
 + * See gl_remote.h and gl_remote_proto.h. Windows only. */
 +#if defined(_WIN32) || defined(__ANDROID__)
@@ -1450,8 +1487,27 @@ index 0000000..5925b55
 +    /* The picture is sent and the game goes on to the next one while the
 +     * server draws and shows this one: it waits here only for the picture
 +     * before, so one is on its way at most. */
++#ifdef __ANDROID__
++    /* On a phone it does not wait long. The caller is the thread the game
++     * runs on, and with the graphics processor at its limit the picture
++     * before is not up yet when this one is ready: waiting for it at every
++     * picture took 270 to 490 ms of each second from the game, which then
++     * ran slow (Pixel 10, internal scale 4x, 60 pictures). Past a short
++     * wait this picture is left out: the screen keeps the one before for a
++     * refresh more and the game keeps its speed. */
++    const uint64_t wait_from = SDL_GetPerformanceCounter(), wait_most = SDL_GetPerformanceFrequency() / 500u;   /* 2 ms */
++#endif
 +    for (unsigned spins = 0; atomic_load(&c->ch->swaps_done) != c->swaps_sent; spins++) {
 +        if (spins < 256) { YieldProcessor(); continue; }
++#ifdef __ANDROID__
++        if (SDL_GetPerformanceCounter() - wait_from > wait_most) {
++            static _Atomic uint32_t left_out;
++            const uint32_t n = atomic_fetch_add(&left_out, 1u) + 1u;
++            if ((n & (n - 1u)) == 0) fprintf(stderr, "psxrecomp: %u pictures left out: the one before was not on screen yet\n", n);
++            t_show_after = 0;
++            return;
++        }
++#endif
 +        atomic_store(&c->ch->client_waiting, 1u);
 +        if (atomic_load(&c->ch->swaps_done) != c->swaps_sent) WaitForSingleObject(c->ev_answer, 1);
 +        atomic_store(&c->ch->client_waiting, 0u);
@@ -1505,8 +1561,32 @@ index 0000000..5925b55
 +    if (!glr_enabled()) return SDL_GL_GetCurrentWindow();
 +    return t_win;
 +}
++/* A fence with a device of ours (Direct3D 12, Vulkan: gpu_dev_core.inc) is
++ * the same for every caller: the device runs every context's commands in one
++ * order, so "after this fence" is "after this command" already, and its
++ * answer is always 1. Asking for that answer made the caller wait until the
++ * device had run everything before it, and the caller is the thread the game
++ * runs on: on a phone with the graphics processor busy that was 7 to 10 ms a
++ * picture, 600 ms of every second at 60 pictures. It is sent like any other
++ * command. (Real OpenGL gives a real fence: it still answers.) */
++static GLsync APIENTRY dev_FenceSync(GLenum c, GLbitfield flags) {
++    uint64_t *q = glr_begin(GLR_OP_glFenceSync, 2u, 0);
++    q[0] = (uint64_t)(int64_t)c;
++    q[1] = (uint64_t)(int64_t)flags;
++    glr_send();
++    return (GLsync)(uintptr_t)1;
++}
++static int dev_is_ours(void) {
++#ifdef __ANDROID__
++    return 1;
++#else
++    const char *dev = getenv("PSX_GPU_DEVICE");
++    return dev && dev[0] && strcmp(dev, "opengl") != 0;
++#endif
++}
 +void *glr_GetProcAddress(const char *name) {
 +    if (!glr_enabled()) return (void *)SDL_GL_GetProcAddress(name);
++    if (!strcmp(name, "glFenceSync") && dev_is_ours()) return (void *)dev_FenceSync;
 +    /* Mapped buffers and program binaries stay in the other process: the
 +     * renderer has paths without them. */
 +    if (!strcmp(name, "glBufferStorage") || !strcmp(name, "glMapBufferRange") || !strcmp(name, "glGetProgramBinary") ||
@@ -8971,3 +9051,23 @@ index b649bb7..f4eeb0b 100644
              mix_l = voice_l;
              mix_r = voice_r;
              if (voice_sum_pos < voice_sum_cap) {
+diff --git a/runtime/src/stall_log.c b/runtime/src/stall_log.c
+index 78e6b4b..bd94549 100644
+--- a/runtime/src/stall_log.c
++++ b/runtime/src/stall_log.c
+@@ -182,6 +182,15 @@ void psx_stall_frame(void) {
+     turn(s_part);
+     const uint64_t cpu = psx_host_thread_cpu_us();
+     if (ms_of(s_since - s_frame_t0) >= PSX_STALL_MIN_MS) report(s_frame_t0, s_since, (double)(cpu - s_cpu_t0) / 1000.0);
++#ifdef __ANDROID__
++    {
++        /* What this frame took the game's thread, its wait for the next one
++         * aside: the system sets the processor's speed by it (android_port.c). */
++        extern void psx_android_frame_work(uint64_t ns);
++        const uint64_t all = s_since - s_frame_t0, idle = s_in[1] < all ? s_in[1] : all;
++        psx_android_frame_work((uint64_t)((double)(all - idle) * 1e9 / (double)s_freq));
++    }
++#endif
+     for (int i = 0; i < PSX_STALL_PARTS; i++) { s_second[i] += s_in[i]; s_in[i] = 0; }
+     s_frame_t0 = s_since;
+     s_cpu_t0 = cpu;

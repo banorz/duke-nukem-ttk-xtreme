@@ -30,6 +30,7 @@ extern "C" PSX_RL uint64_t s_frame_count;
 extern "C" int mdec_recently_active(uint32_t within_frames); // mdec.c (D19Z12)
 #ifdef __ANDROID__
 extern "C" int psx_android_level_view(void);   // android_port.c: the one-stick touch layout
+extern "C" void psx_android_look_take(float* dx,float* dy);   // its look finger's travel, in mouse counts
 #endif
 
 namespace ttk {
@@ -2260,6 +2261,14 @@ void input_frame() {
         frame.recenter_total=recenter_total;frame.look_press_total=look_press_total;frame.shoulder=shoulder;frame.first_person=first_person;
 #ifdef __ANDROID__
         frame.level_view=psx_android_level_view()!=0;
+        {
+            // The look finger drags the view as a mouse does; the prompts stay the pad's.
+            float fx=0,fy=0;psx_android_look_take(&fx,&fy);
+            if(fx!=0 || fy!=0) {
+                dx=std::clamp(dx+fx,-32768.f,32768.f);dy=std::clamp(dy+fy,-32768.f,32768.f);
+                look_cx+=fx;look_cy+=fy;look_ring[look_n++%512]={input_clock_ms(),look_cx,look_cy};
+            }
+        }
 #endif
         total_x += dx; total_y += dy;
         frame.total_x = total_x; frame.total_y = total_y;

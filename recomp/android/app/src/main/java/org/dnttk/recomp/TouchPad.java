@@ -20,8 +20,9 @@ import java.util.ArrayList;
  * Layouts: "dual" is a pad's two sticks (left moves, right looks); "single"
  * is one stick that walks and turns, with a button on each side of it that
  * side-steps a few paces to dodge; a finger on the right side, FIRE included,
- * looks about and aims as a right stick would, and walking again with no
- * finger there levels the view. While the game shows a menu the controls
+ * looks about and aims by dragging: the view turns by as much as the finger
+ * travels and stays there when it stops (a stick keeps turning while it is
+ * held off centre). Walking again with no finger there levels the view. While the game shows a menu the controls
  * are a menu's: four arrows, OK and BACK. SHOW: "auto" hides the controls while a real gamepad is
  * connected, "on" always shows them, "off" never.
  */
@@ -63,6 +64,10 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     private float unit = 1;
 
     static native void nativeState(boolean shown, int lx, int ly, int rx, int ry, int lt, int rt, int buttons, boolean level);
+    /** One stick: the look finger travelled this far, in mouse counts. */
+    static native void nativeLook(float dx, float dy);
+    /** A drag across the whole width of the screen turns the view this many counts (0.12 degrees each: a full turn). */
+    private static final float LOOK_COUNTS = 3000f;
     /** Whether the game shows a menu now. */
     static native int nativeMenu();
 
@@ -256,6 +261,13 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     private void move(int id, float x, float y) {
         for (Stick s : new Stick[] { left, right }) {
             if (s.pointer != id) continue;
+            if (single && s == right) {
+                // Dragged, not held: only the travel since the last report counts.
+                float k = LOOK_COUNTS / Math.max(1, getWidth());
+                try { nativeLook((x - s.ox) * k, (y - s.oy) * k); } catch (UnsatisfiedLinkError e) { /* not loaded yet */ }
+                s.ox = x; s.oy = y;
+                continue;
+            }
             float dx = (x - s.ox) / stickRange(), dy = (y - s.oy) / stickRange();
             float len = (float) Math.hypot(dx, dy);
             if (len > 1) { dx /= len; dy /= len; }
@@ -283,8 +295,8 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         float lx = left.x, ly = left.y, rx = right.x, ry = right.y;
         if (single) {
             // One stick walks and turns; the dodge buttons side-step for a moment.
-            // A finger on the right side adds its look to the stick's turn.
-            rx = left.x + right.x; lx = 0;
+            // (A finger on the right side looks by dragging: nativeLook.)
+            rx = left.x; ry = 0; lx = 0;
             if (dodgeUntil > SystemClock.uptimeMillis()) lx = dodgeSide;
         }
         // Walking with no finger on the look side: the game levels the view.

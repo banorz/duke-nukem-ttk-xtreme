@@ -457,15 +457,17 @@ index d4859d6..558aa07 100644
          if(NOT _psx_vk_ok)
 diff --git a/runtime/src/android_port.c b/runtime/src/android_port.c
 new file mode 100644
-index 0000000..c90b624
+index 0000000..0da619e
 --- /dev/null
 +++ b/runtime/src/android_port.c
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,178 @@
 +/* android_port.c - what the Android build needs that the desktop builds get
 + * from the host: a working directory with the game's files, a log (an app has
 + * no console) and the two desktop-only OpenGL entry points the OpenGL renderer
 + * names. On Android the picture is drawn by the Vulkan renderer. */
 +#ifdef __ANDROID__
++#include <math.h>
++#include <stdatomic.h>
 +#include <stdio.h>
 +#include <string.h>
 +#include <unistd.h>
@@ -598,6 +600,18 @@ index 0000000..c90b624
 + * walks and no finger is on the look side. */
 +static volatile int s_level_view;
 +int psx_android_level_view(void) { return s_level_view; }
++/* The one-stick layout's look finger drags the view: its travel, in mouse
++ * counts (1/64ths kept), summed here until the title takes it. */
++static _Atomic int s_look_x, s_look_y;
++JNIEXPORT void JNICALL Java_org_dnttk_recomp_TouchPad_nativeLook(JNIEnv *env, jclass cls, jfloat dx, jfloat dy) {
++    (void)env; (void)cls;
++    atomic_fetch_add(&s_look_x, (int)lrintf(dx * 64.0f));
++    atomic_fetch_add(&s_look_y, (int)lrintf(dy * 64.0f));
++}
++void psx_android_look_take(float *dx, float *dy) {
++    *dx = (float)atomic_exchange(&s_look_x, 0) / 64.0f;
++    *dy = (float)atomic_exchange(&s_look_y, 0) / 64.0f;
++}
 +JNIEXPORT jint JNICALL Java_org_dnttk_recomp_TouchPad_nativeMenu(JNIEnv *env, jclass cls) {
 +    (void)env; (void)cls;
 +    return s_menu_showing;

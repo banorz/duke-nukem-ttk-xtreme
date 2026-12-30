@@ -4146,7 +4146,7 @@ index 0000000..e5243dc
 +#endif
 diff --git a/runtime/src/gpu_dev_core.inc b/runtime/src/gpu_dev_core.inc
 new file mode 100644
-index 0000000..39a1476
+index 0000000..ca599bc
 --- /dev/null
 +++ b/runtime/src/gpu_dev_core.inc
 @@ -0,0 +1,305 @@
@@ -4271,7 +4271,7 @@ index 0000000..39a1476
 +        break;
 +    }
 +    case GLR_OP_glCopyTexSubImage2D: tex_copy(target_of(c->read_fbo).color, I(4), I(5), find(D.tex, c->tex2d[c->unit]), I(2), I(3), I(6), I(7)); break;
-+    case GLR_OP_glFinish: flush(); break;
++    case GLR_OP_glFinish: finish(); break;
 +    case GLR_OP_glGetError: *answer = 0; break;
 +    case GLR_OP_glIsEnabled: *answer = U(0) == 0x0BE2 ? c->blend : U(0) == 0x0B71 ? c->depth : U(0) == 0x0B90 ? c->stencil : U(0) == 0x0C11 ? c->scissor : U(0) == 0x0B44 ? c->cull : 0; break;
 +    case GLR_OP_glActiveTexture: c->unit = (U(0) - 0x84C0) & 31; break;
@@ -4338,7 +4338,7 @@ index 0000000..39a1476
 +    case GLR_OP_glCreateProgram: *answer = D.next_name; D.program[D.next_name++] = new Program(); break;
 +    case GLR_OP_glCreateShader: { Shader *s = new Shader(); s->type = U(0); *answer = D.next_name; D.shader[D.next_name++] = s; break; }
 +    case GLR_OP_glFenceSync: *answer = 1; break;
-+    case GLR_OP_glClientWaitSync: flush(); *answer = 0x911A; break;
++    case GLR_OP_glClientWaitSync: finish(); *answer = 0x911A; break;
 +
 +    case GLR_H_PIXELSTORE: if (U(0) == 0x0CF5) c->unpack_align = I(1); else if (U(0) == 0x0CF2) c->unpack_row = I(1); else if (U(0) == 0x0D05) c->pack_align = I(1); break;
 +    case GLR_H_GEN: {
@@ -4457,10 +4457,10 @@ index 0000000..39a1476
 +}
 diff --git a/runtime/src/gpu_dev_d3d12.cpp b/runtime/src/gpu_dev_d3d12.cpp
 new file mode 100644
-index 0000000..6f7d001
+index 0000000..58ee06e
 --- /dev/null
 +++ b/runtime/src/gpu_dev_d3d12.cpp
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,372 @@
 +/* gpu_dev_d3d12.cpp - the Direct3D 12 graphics device of the GPU process.
 + *
 + * The renderer (gpu_gl_renderer.c) is written once, against the hundred or
@@ -4610,6 +4610,8 @@ index 0000000..6f7d001
 +
 +/* Send what is recorded to the GPU and wait until it has run: after this the
 + * upload ring, the descriptor rings and the dead resources are free again. */
++static void flush(void);
++static void finish(void) { flush(); }   /* a flush here waits for the graphics processor */
 +static void flush(void) {
 +    D.list->Close();
 +    ID3D12CommandList *lists[1] = {D.list};
@@ -5698,10 +5700,10 @@ index 0000000..acd3e4a
 +extern "C" const GpuDev gpu_dev_d3d12 = {"d3d12", "Direct3D 12", "d3d12-shaders", d12_init, d12_context, d12_attach, d12_exec, dev_idle};
 diff --git a/runtime/src/gpu_dev_vulkan.cpp b/runtime/src/gpu_dev_vulkan.cpp
 new file mode 100644
-index 0000000..d54f190
+index 0000000..eb18991
 --- /dev/null
 +++ b/runtime/src/gpu_dev_vulkan.cpp
-@@ -0,0 +1,1491 @@
+@@ -0,0 +1,1554 @@
 +/* gpu_dev_vulkan.cpp - the Vulkan device of the GPU process (gpu_dev.h).
 + *
 + * PSX_GPU_DEVICE=vulkan: the renderer's commands run on Vulkan instead of
@@ -5826,10 +5828,29 @@ index 0000000..d54f190
 +/* ---- the device ---------------------------------------------------------- */
 +
 +#ifdef _WIN32
-+#define UPLOAD_BYTES   (192u << 20)
++#define UPLOAD_BYTES   (96u << 20)    /* for each picture in flight (FLIGHT) */
 +#else
-+#define UPLOAD_BYTES   (64u << 20)   /* a phone: what is filled between two submits is far less */
++#define UPLOAD_BYTES   (48u << 20)   /* a phone: what is filled between two submits is far less */
 +#endif
++/* Pictures in flight. A submit does not wait for the graphics processor: the
++ * commands of the next picture are written while it draws the one before,
++ * each in its own command buffer, with its own upload ring, descriptor pool
++ * and list of things to destroy. The device used to wait at every submit, the
++ * lock held: on a phone that is 6 to 15 ms a picture in which no context
++ * could do anything, and at 60 pictures a second there was no time left. */
++enum { FLIGHT = 2 };
++struct Flight {
++    VkCommandBuffer cmd = VK_NULL_HANDLE;
++    VkFence fence = VK_NULL_HANDLE;
++    VkDescriptorPool dpool = VK_NULL_HANDLE;
++    VkBuffer upload = VK_NULL_HANDLE;
++    uint8_t *upload_map = nullptr;
++    bool busy = false;   /* submitted and not known to be done */
++    std::vector<VkImage> dead_img;
++    std::vector<VkImageView> dead_view;
++    std::vector<VkDeviceMemory> dead_mem;
++    std::vector<VkBufferView> dead_bview;
++};
 +#define READBACK_BYTES (72u << 20)
 +#define MAX_SETS       8192u
 +
@@ -5844,8 +5865,15 @@ index 0000000..d54f190
 +    VkPhysicalDeviceMemoryProperties memp = {};
 +    VkCommandPool pool = VK_NULL_HANDLE;
 +    VkCommandBuffer cmd = VK_NULL_HANDLE;
-+    VkFence fence = VK_NULL_HANDLE;
-+    VkSemaphore sem_acquire = VK_NULL_HANDLE, sem_done = VK_NULL_HANDLE;
++    Flight flight[FLIGHT];   /* cmd, dpool, upload and upload_map below are those of flight[cur] */
++    int cur = 0;
++    /* A pair for each picture shown: one is free again once its submit is
++     * drawn, which it is FLIGHT submits later. */
++    enum { SEMS = FLIGHT + 2 };
++    VkSemaphore sems_acquire[SEMS] = {}, sems_done[SEMS] = {};
++    VkSemaphore sem_acquire = VK_NULL_HANDLE, sem_done = VK_NULL_HANDLE;   /* this picture's */
++    unsigned sem_at = 0;
++    VkFence shown_fence = VK_NULL_HANDLE;
 +    VkBuffer upload = VK_NULL_HANDLE, readback = VK_NULL_HANDLE;
 +    uint8_t *upload_map = nullptr, *readback_map = nullptr;
 +    uint64_t upload_at = 0;
@@ -5893,7 +5921,23 @@ index 0000000..d54f190
 +static uint64_t s_op_ns[2048], s_op_n[2048], s_draw_ns[4];
 +static const bool s_stats_any = getenv("PSX_GPU_DEV_STATS") != nullptr;
 +static const bool s_stats_on = s_stats_any && getenv("PSX_GPU_DEV_STATS")[0] == '2';   /* 2: each command timed too */
-+static void submit(VkSemaphore wait, VkSemaphore signal) {
++/* A flight's picture is drawn: what it was the last to use goes. */
++static void flight_done(Flight *f) {
++    if (!f->busy) return;
++    check(vkWaitForFences(D.dev, 1, &f->fence, VK_TRUE, UINT64_MAX), "the wait for the GPU");
++    vkResetFences(D.dev, 1, &f->fence);
++    for (VkBufferView v : f->dead_bview) vkDestroyBufferView(D.dev, v, nullptr);
++    for (VkImageView v : f->dead_view) vkDestroyImageView(D.dev, v, nullptr);
++    for (VkImage i : f->dead_img) vkDestroyImage(D.dev, i, nullptr);
++    for (VkDeviceMemory m : f->dead_mem) vkFreeMemory(D.dev, m, nullptr);
++    f->dead_bview.clear(); f->dead_view.clear(); f->dead_img.clear(); f->dead_mem.clear();
++    vkResetDescriptorPool(D.dev, f->dpool, 0);
++    vkResetCommandBuffer(f->cmd, 0);
++    f->busy = false;
++}
++/* finish: the caller reads what the graphics processor wrote, or takes
++ * something away that it may still use. */
++static void submit(VkSemaphore wait, VkSemaphore signal, bool finish = false) {
 +    const uint64_t t0 = now_ns();
 +    end_pass();
 +    vkEndCommandBuffer(D.cmd);
@@ -5906,27 +5950,28 @@ index 0000000..d54f190
 +    si.pCommandBuffers = &D.cmd;
 +    si.signalSemaphoreCount = signal ? 1u : 0u;
 +    si.pSignalSemaphores = &signal;
-+    check(vkQueueSubmit(D.queue, 1, &si, D.fence), "a submit");
-+    check(vkWaitForFences(D.dev, 1, &D.fence, VK_TRUE, UINT64_MAX), "the wait for the GPU");
++    Flight *f = &D.flight[D.cur];
++    check(vkQueueSubmit(D.queue, 1, &si, f->fence), "a submit");
++    f->busy = true;
++    /* Destroyed when this picture is drawn: the ones before it are by then. */
++    f->dead_bview.swap(D.dead_bview); f->dead_view.swap(D.dead_view); f->dead_img.swap(D.dead_img); f->dead_mem.swap(D.dead_mem);
++    if (finish) for (int i = 1; i <= FLIGHT; i++) flight_done(&D.flight[(D.cur + i) % FLIGHT]);   /* oldest first */
++    D.cur = (D.cur + 1) % FLIGHT;
++    f = &D.flight[D.cur];
++    flight_done(f);   /* the oldest in flight: its things are used again now */
 +    s_stat.submits++;
 +    s_stat.submit_ns += now_ns() - t0;
-+    vkResetFences(D.dev, 1, &D.fence);
-+    vkResetCommandBuffer(D.cmd, 0);
++    D.cmd = f->cmd; D.dpool = f->dpool; D.upload = f->upload; D.upload_map = f->upload_map;
 +    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 +    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 +    vkBeginCommandBuffer(D.cmd, &bi);
-+    for (VkBufferView v : D.dead_bview) vkDestroyBufferView(D.dev, v, nullptr);
-+    for (VkImageView v : D.dead_view) vkDestroyImageView(D.dev, v, nullptr);
-+    for (VkImage i : D.dead_img) vkDestroyImage(D.dev, i, nullptr);
-+    for (VkDeviceMemory m : D.dead_mem) vkFreeMemory(D.dev, m, nullptr);
-+    D.dead_bview.clear(); D.dead_view.clear(); D.dead_img.clear(); D.dead_mem.clear();
-+    vkResetDescriptorPool(D.dev, D.dpool, 0);
 +    D.sets = 0;
 +    D.set_cache.clear();
 +    D.upload_at = 0;
 +    D.epoch++;
 +}
 +static void flush(void) { submit(VK_NULL_HANDLE, VK_NULL_HANDLE); }
++static void finish(void) { submit(VK_NULL_HANDLE, VK_NULL_HANDLE, true); }
 +
 +/* Room in the upload ring; its bytes are at D.upload_map + the result. */
 +static uint64_t upload_room(uint64_t bytes, uint64_t align) {
@@ -6115,7 +6160,7 @@ index 0000000..d54f190
 +    r.imageOffset = {x, y, 0};
 +    r.imageExtent = {(uint32_t)w, (uint32_t)h, 1};
 +    vkCmdCopyImageToBuffer(D.cmd, t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, D.readback, 1, &r);
-+    flush();
++    finish();
 +    const uint64_t drow = ((uint64_t)w * (uint64_t)dbpp + (uint64_t)c->pack_align - 1) / (uint64_t)c->pack_align * (uint64_t)c->pack_align;
 +    if (!rows_out(out, drow, dbpp, D.readback_map, pitch, t->bytes, swap_rb, type, w, h))
 +        ONCE("a readback of %x/%x from format %x is not converted", format, type, t->internal);
@@ -6760,7 +6805,7 @@ index 0000000..d54f190
 +}
 +
 +static bool make_swapchain(Ctx *c) {
-+    flush();
++    finish();
 +    VkSurfaceCapabilitiesKHR caps;
 +    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(D.phys, c->surface, &caps) < 0) return false;
 +    VkExtent2D ext = caps.currentExtent;
@@ -6929,6 +6974,9 @@ index 0000000..d54f190
 +     * the next pictures meanwhile, and held up for that long they had them
 +     * ready too late to be shown in their turn. */
 +    D.lock.unlock();
++    D.sem_at = (D.sem_at + 1) % D.SEMS;
++    D.sem_acquire = D.sems_acquire[D.sem_at];
++    D.sem_done = D.sems_done[D.sem_at];
 +    VkResult r = vkAcquireNextImageKHR(D.dev, c->swap, UINT64_MAX, D.sem_acquire, VK_NULL_HANDLE, &idx);
 +    D.want.fetch_add(1); D.lock.lock(); D.want.fetch_sub(1);
 +    s_stat.acquire_ns += now_ns() - t_acq;
@@ -6954,6 +7002,14 @@ index 0000000..d54f190
 +    vkCmdBlitImage(D.cmd, c->win_color.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c->images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
 +    image_barrier(c->images[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 +    submit(D.sem_acquire, D.sem_done);
++    /* A picture with a time to be shown at goes to the display when it is
++     * drawn, or the time means nothing: an empty submit after it, whose fence
++     * is this context's alone, says when. Waited for without the lock. */
++    const bool timed = s_show_after != 0;
++    if (timed) {
++        VkSubmitInfo none = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
++        check(vkQueueSubmit(D.queue, 1, &none, D.shown_fence), "a submit");
++    }
 +    VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
 +    pi.waitSemaphoreCount = 1;
 +    pi.pWaitSemaphores = &D.sem_done;
@@ -6961,6 +7017,10 @@ index 0000000..d54f190
 +    pi.pSwapchains = &c->swap;
 +    pi.pImageIndices = &idx;
 +    D.lock.unlock();   /* the picture's time is waited for without the lock, as above */
++    if (timed) {
++        vkWaitForFences(D.dev, 1, &D.shown_fence, VK_TRUE, UINT64_MAX);
++        vkResetFences(D.dev, 1, &D.shown_fence);
++    }
 +    show_wait();
 +    D.want.fetch_add(1); D.lock.lock(); D.want.fetch_sub(1);
 +    const uint64_t t_pre = now_ns();
@@ -7123,9 +7183,14 @@ index 0000000..d54f190
 +    dpi.pPoolSizes = sizes;
 +    bool ok = vkCreateCommandPool(D.dev, &cpi, nullptr, &D.pool) >= 0;
 +    cai.commandPool = D.pool;
-+    ok = ok && vkAllocateCommandBuffers(D.dev, &cai, &D.cmd) >= 0 && vkCreateFence(D.dev, &fi, nullptr, &D.fence) >= 0 &&
-+         vkCreateSemaphore(D.dev, &smi, nullptr, &D.sem_acquire) >= 0 && vkCreateSemaphore(D.dev, &smi, nullptr, &D.sem_done) >= 0 &&
-+         vkCreateDescriptorPool(D.dev, &dpi, nullptr, &D.dpool) >= 0 &&
++    for (Flight &f : D.flight)
++        ok = ok && vkAllocateCommandBuffers(D.dev, &cai, &f.cmd) >= 0 && vkCreateFence(D.dev, &fi, nullptr, &f.fence) >= 0 &&
++             vkCreateDescriptorPool(D.dev, &dpi, nullptr, &f.dpool) >= 0 &&
++             make_buffer(UPLOAD_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT, &f.upload, &f.upload_map);
++    D.cmd = D.flight[0].cmd; D.dpool = D.flight[0].dpool; D.upload = D.flight[0].upload; D.upload_map = D.flight[0].upload_map;
++    for (int i = 0; i < D.SEMS; i++)
++        ok = ok && vkCreateSemaphore(D.dev, &smi, nullptr, &D.sems_acquire[i]) >= 0 && vkCreateSemaphore(D.dev, &smi, nullptr, &D.sems_done[i]) >= 0;
++    ok = ok && vkCreateFence(D.dev, &fi, nullptr, &D.shown_fence) >= 0 &&
 +         make_buffer(UPLOAD_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT, &D.upload, &D.upload_map) &&
 +         make_buffer(READBACK_BYTES, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &D.readback, &D.readback_map);
 +    if (!ok) { say("the device could not be set up"); return 0; }

@@ -8,6 +8,8 @@
 # and its function statics belong to one renderer copy, drawn by one thread. g_psx_post: atomic, and its setter returns in a
 # worker thread. spu.c rr_*, s_rr_*: the sound thread's; the setter and ttk::room_reverb_tick return in a worker, so do
 # room_echo, room_ground*. water_clip()::ripples and make_screens()::s: set once (compiler guard, start-up).
+# The presenter's display clock (s_rp_async_clock, s_rp_lead*, clock_on) and its statistics: the thread that shows
+# pictures only; a redraw worker never presents.
 generated/	cache
 psxrecomp/runtime/src/audio_trace.c	on
 psxrecomp/runtime/src/audio_trace.c	s_event_head
@@ -985,6 +987,7 @@ psxrecomp/runtime/src/gpu_gl_renderer.c	cap_inc
 psxrecomp/runtime/src/gpu_gl_renderer.c	cap_margins
 psxrecomp/runtime/src/gpu_gl_renderer.c	capacity
 psxrecomp/runtime/src/gpu_gl_renderer.c	checked
+psxrecomp/runtime/src/gpu_gl_renderer.c	clock_on
 psxrecomp/runtime/src/gpu_gl_renderer.c	covered
 psxrecomp/runtime/src/gpu_gl_renderer.c	cpu_before
 psxrecomp/runtime/src/gpu_gl_renderer.c	dev_skip
@@ -1021,9 +1024,11 @@ psxrecomp/runtime/src/gpu_gl_renderer.c	g_ws_bd_phase_mode
 psxrecomp/runtime/src/gpu_gl_renderer.c	g_ws_bd_phase_thresh
 psxrecomp/runtime/src/gpu_gl_renderer.c	g_ws_bd_stretch_on
 psxrecomp/runtime/src/gpu_gl_renderer.c	g_ws_bd_stretch_pct
+psxrecomp/runtime/src/gpu_gl_renderer.c	game
 psxrecomp/runtime/src/gpu_gl_renderer.c	host_flat
 psxrecomp/runtime/src/gpu_gl_renderer.c	init
 psxrecomp/runtime/src/gpu_gl_renderer.c	iv
+psxrecomp/runtime/src/gpu_gl_renderer.c	late
 psxrecomp/runtime/src/gpu_gl_renderer.c	leaks
 psxrecomp/runtime/src/gpu_gl_renderer.c	legacy
 psxrecomp/runtime/src/gpu_gl_renderer.c	lines
@@ -1036,6 +1041,7 @@ psxrecomp/runtime/src/gpu_gl_renderer.c	next
 psxrecomp/runtime/src/gpu_gl_renderer.c	off
 psxrecomp/runtime/src/gpu_gl_renderer.c	on
 psxrecomp/runtime/src/gpu_gl_renderer.c	out
+psxrecomp/runtime/src/gpu_gl_renderer.c	own
 psxrecomp/runtime/src/gpu_gl_renderer.c	p0
 psxrecomp/runtime/src/gpu_gl_renderer.c	p_glActiveTexture
 psxrecomp/runtime/src/gpu_gl_renderer.c	p_glAttachShader
@@ -1576,6 +1582,7 @@ psxrecomp/runtime/src/gpu_gl_renderer.c	s_req_scale
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rfp
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rhp
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_anchor_t
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_async_clock
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_base_x
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_blank_old
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_calls
@@ -1604,6 +1611,10 @@ psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_last_prefetch
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_last_present_t
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_last_presented
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_last_swap
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_lead
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_lead_late
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_lead_n
+psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_lead_worst
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_linear
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_list_blind
 psxrecomp/runtime/src/gpu_gl_renderer.c	s_rp_live_enabled
@@ -1957,6 +1968,8 @@ psxrecomp/runtime/src/gpu_gl_renderer.c	t0
 psxrecomp/runtime/src/gpu_gl_renderer.c	tex
 psxrecomp/runtime/src/gpu_gl_renderer.c	th
 psxrecomp/runtime/src/gpu_gl_renderer.c	tick
+psxrecomp/runtime/src/gpu_gl_renderer.c	took_max
+psxrecomp/runtime/src/gpu_gl_renderer.c	took_sum
 psxrecomp/runtime/src/gpu_gl_renderer.c	trace
 psxrecomp/runtime/src/gpu_gl_renderer.c	ts
 psxrecomp/runtime/src/gpu_gl_renderer.c	ts_tried

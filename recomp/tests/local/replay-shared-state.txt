@@ -3938,6 +3938,7 @@ src/ttk/frame_replay.cpp	ttk::capture(CPUState*, int)::last_menu
 src/ttk/frame_replay.cpp	ttk::capture(CPUState*, int)::load_epoch
 src/ttk/frame_replay.cpp	ttk::capture(CPUState*, int)::nostate
 src/ttk/frame_replay.cpp	ttk::capture(CPUState*, int)::pose_trace
+src/ttk/frame_replay.cpp	ttk::capture(CPUState*, int)::slips
 src/ttk/frame_replay.cpp	ttk::capture(CPUState*, int)::told
 src/ttk/frame_replay.cpp	ttk::captured_menu
 src/ttk/frame_replay.cpp	ttk::captures
@@ -4292,6 +4293,18 @@ src/ttk/frame_replay.cpp	ttk::pair_age_samples
 src/ttk/frame_replay.cpp	ttk::pair_end_ms
 src/ttk/frame_replay.cpp	ttk::pair_starved
 src/ttk/frame_replay.cpp	ttk::param_buffer
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::back
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::ex0
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::last
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::m
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::n
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::none
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::on
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::pr0
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::same
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::st0
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::step
+src/ttk/frame_replay.cpp	ttk::pose_stat(ttk::Frame const*, int)::worst
 src/ttk/frame_replay.cpp	ttk::prefetched
 src/ttk/frame_replay.cpp	ttk::present_lut(int, void*)::asked
 src/ttk/frame_replay.cpp	ttk::present_lut(int, void*)::trace

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/readme/banner.jpg" alt="Duke Nukem: Time to Kill - Xtreme. A street at night under a lamp, captured in this build." width="100%">
+</p>
+
 # Duke Nukem: Time to Kill - Xtreme
 
 <p align="center">
@@ -295,9 +299,8 @@ distributed.
   by **MichelleGrobler** (Freesound), distributed through **freesound_community**
   on Pixabay under the Pixabay Content License.
   [Audio notes](recomp/assets/audio/README.md).
-- **README images**: captured from this build. The banner lettering is set in
-  Time to Kill's own Big and Medium Italic fonts, in the game's gold and this
-  project's Console steel and Stats beige colors.
+- **README images**: captured from the original project's build, except the
+  banner, captured from this one.
 - **Game icon** (window, taskbar, launcher and executable): our own capture
   from this build, composited by MusicMonsterMod with the public-domain
   ["KaBoom"](https://commons.wikimedia.org/wiki/File:KaBoom_(8248032542).jpg)

@@ -1,30 +1,29 @@
-<p align="center">
-  <img src=".github/readme/banner.jpg" alt="Duke Nukem: Time to Kill - Recompiled. Duke fires in a Los Angeles street at night, captured in this build." width="100%">
-</p>
+# Duke Nukem: Time to Kill - Xtreme
 
 <p align="center">
-  <a href="https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp/actions/workflows/ci.yml"><img src="https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/platform-Linux-2b7bb9" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/platform-Windows-0078d4" alt="Platform: Windows">
+  <img src="https://img.shields.io/badge/platform-Linux-2b7bb9" alt="Platform: Linux">
+  <img src="https://img.shields.io/badge/platform-Android-3ddc84" alt="Platform: Android">
   <img src="https://img.shields.io/badge/disc-SLUS--00583%20(USA)-555" alt="Disc: SLUS-00583 (USA)">
-  <a href="https://recomp.fyi/game/duke-nukem-time-to-kill-ps1"><img src="https://img.shields.io/badge/recomp.board-listed-c8102e?labelColor=1a1a1a" alt="Listed on recomp.board"></a>
-  <a href="https://playported.com/ports/961-duke-nukem-time-to-kill/"><img src="https://playported.com/badge.svg" alt="Listed on PlayPorted"></a>
 </p>
 
-# <img src=".github/readme/icon.png" alt="Game icon: Duke in his red tank top and sunglasses" width="64" align="center">&nbsp; Duke Nukem: Time to Kill - Recompiled
+> **Xtreme is a separate fork** of
+> [Duke Nukem: Time to Kill - Recompiled](https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp)
+> by MusicMonsterMod. It is not the original project and is not supported by
+> its author. It has its own
+> [releases](https://github.com/banorz/duke-nukem-ttk-xtreme/releases) and its
+> own [bug reports](https://github.com/banorz/duke-nukem-ttk-xtreme/issues):
+> if something breaks in Xtreme, report it here, not there.
 
 **Duke's 1998 PlayStation adventure is a PC game now.** First or third person,
 mouse aim or gamepad, widescreen, up to 240 frames a second, with dynamic
 lighting, a jetpack and a level map.
 
 It is not an emulator. The game is rebuilt from your own disc into a native
-program, with a renderer, controls, cameras and menus of our own on top.
+program, with a renderer, controls, cameras and menus written for it on top.
 
 **No game data is included.** You need your own USA disc, SLUS-00583. The
 European disc (SLES-01515) is a different release and will not work.
-
-<p align="center"><a href="https://youtu.be/CgNDSR__zJg"><img src="https://i.ytimg.com/vi/CgNDSR__zJg/maxresdefault.jpg" alt="Watch the gameplay video on YouTube: Duke Nukem: Time to Kill in first person on PC" width="100%"></a></p>
-<p align="center"><strong>Real gameplay, unedited and unfiltered.</strong> Damn, 29,000 views in 48 hours, lookin' good! <a href="https://youtu.be/CgNDSR__zJg">&#9654; Watch it on YouTube</a></p>
 
 [Controls](#controls) | [Build it](#build-it-yourself) | [Game manual](GAME_MANUAL.md) | [Status](documentation/00-status.md) | [Job board](MODERNIZATION_JOBS.md) | [Documentation](documentation/README.md)
 

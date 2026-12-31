@@ -63,8 +63,10 @@ branch and adds:
 - **An Android port** (ARM64 and x86_64, Vulkan) with configurable touch
   controls. Experimental: little tested on real phones. It runs at the
   original 30 pictures a second by default. FRAME RATE 60 can be chosen on the
-  first screen but does not hold on the one phone tried (Pixel 10): in busy
-  scenes the game cannot keep its speed and the picture stutters.
+  first screen. On the one phone tried (Pixel 10) it holds with the Balanced
+  and Pretty graphics (internal scale 2x and 3x) and not with Ultra (4x),
+  where the graphics processor cannot draw 60 pictures a second: the game
+  then runs slow. Even where it holds, the pictures are not evenly spaced.
 - **A launch panel** to pick the graphics device and the disc image.
 - **Picture options**: FXAA, ambient occlusion, a CRT filter, a DOUBLE texture
   filter that doubles texels without blurring them, water ripples, character

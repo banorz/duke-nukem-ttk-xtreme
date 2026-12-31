@@ -74,7 +74,7 @@ public class SetupActivity extends Activity {
             new String[] { "Two sticks, as a gamepad", "One stick: dodge buttons, aim with the right thumb" });
         // 30 first, the default: on the phones tried 60 does not hold (README).
         option("Frame rate", "frame_rate", new String[] { "original", "60" },
-            new String[] { "30, as the original", "60: experimental, may stutter or run slow" });
+            new String[] { "30, as the original", "60: experimental; too heavy with Ultra graphics" });
         option("Auto-aim", "aim_assist", new String[] { "original-lock", "eduke32", "hitscan", "off" },
             new String[] { "As the original game: locks on", "Soft, as EDuke32", "Bullets only", "Off" });
         option("Graphics", "graphics", new String[] { "balanced", "simple", "pretty", "ultra" },

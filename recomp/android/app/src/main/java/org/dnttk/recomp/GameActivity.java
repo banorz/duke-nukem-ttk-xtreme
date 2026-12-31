@@ -78,7 +78,10 @@ public class GameActivity extends SDLActivity {
         // Options of the app's own first screen win over the packaged profile.
         SharedPreferences prefs = getSharedPreferences(TouchPad.PREFS, MODE_PRIVATE);
         try {
-            Os.setenv("DNTTK_AIM_ASSIST", prefs.getString("aim_assist", "original-lock"), true);
+            String aim = prefs.getString("aim_assist", "original-lock");
+            Os.setenv("DNTTK_AIM_ASSIST", aim, true);
+            // The original's lock shows its marker on the enemy it holds, as on the console.
+            if (aim.equals("original-lock")) Os.setenv("DNTTK_RED_DOT", "1", true);
             Os.setenv("DNTTK_FRAME_RATE", prefs.getString("frame_rate", "original"), true);
             String[] g = grade();
             Os.setenv("DNTTK_GRAPHICS", g[0], true);

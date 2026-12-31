@@ -54,8 +54,8 @@ game. Controllers work too, and have their own list there.
 This is a fork of
 [MusicMonsterMod/duke-nukem-time-to-kill-recomp](https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp).
 The port itself, everything described below, is MusicMonsterMod's work; thank
-you for it, and for publishing it. The fork lives on the `windows-mingw-build`
-branch and adds:
+you for it, and for publishing it. The fork lives on the `main` branch
+(`upstream-main` is the original's, as it was when the fork began) and adds:
 
 - **A native Windows build** with MinGW-w64 (MSYS2), no WSL.
 - **One renderer on several graphics devices**: OpenGL, Direct3D 12 and

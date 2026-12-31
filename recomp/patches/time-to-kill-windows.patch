@@ -297,6 +297,21 @@ index 0000000..8c58b9f
 +    n = 0;
 +}
 +#endif
+diff --git a/runtime/include/psx_replay_local.h b/runtime/include/psx_replay_local.h
+index 9b5891d..a1055c5 100644
+--- a/runtime/include/psx_replay_local.h
++++ b/runtime/include/psx_replay_local.h
+@@ -55,6 +55,10 @@ typedef struct PsxRlSnapshot PsxRlSnapshot;
+ PsxRlSnapshot *psx_rl_snapshot_take(void);
+ void psx_rl_snapshot_load(const PsxRlSnapshot *s);
+ void psx_rl_snapshot_hold(PsxRlSnapshot *s);
++#ifdef __ANDROID__
++void psx_rl_loader_keep(void);   /* the thread that loaded the library, once loaded */
++int  psx_rl_loader_take(void);   /* the game's thread, first thing in main(): 0 nothing kept */
++#endif
+ void psx_rl_snapshot_drop(PsxRlSnapshot *s);
+ void psx_rl_note_private(const void *p, size_t bytes);   /* the emulation thread's own array (PSX_RL_CHECK) */
+ size_t psx_rl_registered_bytes(uint32_t *vars, uint32_t *objects);
 diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
 index d4859d6..558aa07 100644
 --- a/runtime/runtime.cmake
@@ -457,10 +472,10 @@ index d4859d6..558aa07 100644
          if(NOT _psx_vk_ok)
 diff --git a/runtime/src/android_port.c b/runtime/src/android_port.c
 new file mode 100644
-index 0000000..8813899
+index 0000000..5c0ff44
 --- /dev/null
 +++ b/runtime/src/android_port.c
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,221 @@
 +/* android_port.c - what the Android build needs that the desktop builds get
 + * from the host: a working directory with the game's files, a log (an app has
 + * no console) and the two desktop-only OpenGL entry points the OpenGL renderer
@@ -589,6 +604,12 @@ index 0000000..8813899
 + * each one's time, on the clock SDL's counter reads (CLOCK_MONOTONIC, ns). */
 +#include "display_clock.h"
 +static PsxBlankClock s_blanks;
++void psx_rl_loader_keep(void);   /* psx_replay_local.c */
++JNIEXPORT void JNICALL Java_org_dnttk_recomp_GameActivity_nativeLoaded(JNIEnv *env, jclass cls) {
++    (void)env; (void)cls;
++    psx_rl_loader_keep();
++}
++
 +JNIEXPORT void JNICALL Java_org_dnttk_recomp_GameActivity_nativeVsync(JNIEnv *env, jclass cls, jlong nanos) {
 +    (void)env; (void)cls;
 +    psx_blank_clock_note(&s_blanks, (uint64_t)nanos);
@@ -8633,7 +8654,7 @@ index 79b43aa..6f7be87 100644
      if (!guard) return backtrace(bt, max);
      struct sigaction sa, old_segv, old_bus;
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 4aaeb67..b05925e 100644
+index 4aaeb67..619ab7c 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -2807,6 +2807,15 @@ extern "C" int psx_mod_request_vsync(int mode) {
@@ -8725,7 +8746,18 @@ index 4aaeb67..b05925e 100644
      for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
          PlayerInput& p = g_players[s];
          if (p.kind != 2) close_player(p);           /* keyboard/none: no handle */
-@@ -13107,6 +13154,9 @@ int main(int argc, char** argv) {
+@@ -13098,6 +13145,10 @@ extern "C" int psx_disc_to_bin(const char* disc, const char* out);   /* psx_disc
+ #endif
+ extern "C" int psx_gpu_probe_main(void);   /* gpu_probe.c, D23W */
+ int main(int argc, char** argv) {
++#ifdef __ANDROID__
++    if (!psx_rl_loader_take())
++        std::fprintf(stderr, "psxrecomp: the loading thread's startup values were not kept\n");
++#endif
+     psx_live_bind();   /* D24M: this is the emulation thread */
+     /* D23W: `--gpu-probe` measures GPU throughput for AUTO internal resolution
+      * and exits before anything of the game starts (gpu_probe.c). */
+@@ -13107,6 +13158,9 @@ int main(int argc, char** argv) {
      SDL_SetHint(SDL_HINT_APP_ID, PSX_APP_ID);
  #endif
      if (argc > 1 && std::strcmp(argv[1], "--gpu-probe") == 0) return psx_gpu_probe_main();
@@ -8735,7 +8767,7 @@ index 4aaeb67..b05925e 100644
  #ifdef PSX_GL_LATE
      if (argc > 1 && std::strcmp(argv[1], "--check-opengl") == 0) return psx_gl_library_present() ? 0 : 1;
  #endif
-@@ -14162,6 +14212,10 @@ int main(int argc, char** argv) {
+@@ -14162,6 +14216,10 @@ int main(int argc, char** argv) {
       * PSX_FRAME_INTERPOLATION=0/1; PSX_FRAME_INTERPOLATION_FPS=0|90+. */
      if (const char *e = std::getenv("PSX_LOW_LATENCY_INPUT")) g_low_latency_input = atoi(e) ? 1 : 0;
      if (const char *e = std::getenv("PSX_VSYNC"))             g_video_vsync       = atoi(e);
@@ -8746,7 +8778,7 @@ index 4aaeb67..b05925e 100644
      if (const char *e = std::getenv("PSX_SMOOTH_60FPS"))
          psx_smooth_60fps_set(atoi(e) ? 1 : 0);
      if (const char *e = std::getenv("PSX_FRAME_INTERPOLATION"))
-@@ -15866,7 +15920,12 @@ session_reboot:
+@@ -15866,7 +15924,12 @@ session_reboot:
  #endif
      if (g_video_renderer == 1) {
          configure_core_gl_context_attributes();
@@ -8894,6 +8926,52 @@ index a379eca..450ca05 100644
  #else /* POSIX: ucontext */
  
  #ifndef _XOPEN_SOURCE
+diff --git a/runtime/src/psx_replay_local.c b/runtime/src/psx_replay_local.c
+index d718926..38d3103 100644
+--- a/runtime/src/psx_replay_local.c
++++ b/runtime/src/psx_replay_local.c
+@@ -138,6 +138,41 @@ void psx_rl_snapshot_load(const PsxRlSnapshot *s) {
+     }
+ }
+ 
++#ifdef __ANDROID__
++/* An app's library is loaded by the activity's thread, and the game runs in
++ * another one (SDL's). What the constructors set in per-thread variables (the
++ * packet memory reserved at startup, for one) is then in the loading thread's
++ * instances, and the game's thread starts from the initializers: its packets
++ * for that memory were dropped and no character was drawn. The loading thread
++ * keeps its values here once the library is loaded, and main() takes them. */
++static uint8_t *s_loader_plain;
++static void **s_loader_objects;
++void psx_rl_loader_keep(void) {
++    if (s_loader_plain) return;
++    uint8_t *plain = (uint8_t *)malloc(s_plain + 1u), *p = plain;
++    void **objects = (void **)calloc(s_nobjects + 1u, sizeof(void *));
++    uint32_t i = 0;
++    if (!plain || !objects) { free(plain); free(objects); return; }
++    for (PsxRlVar *v = s_vars; v; v = v->next) {
++        if (v->clone) { objects[i++] = v->clone(v->addr()); continue; }
++        memcpy(p, v->addr(), v->bytes);
++        p += (v->bytes + 15u) & ~(size_t)15u;
++    }
++    s_loader_objects = objects; s_loader_plain = plain;
++}
++int psx_rl_loader_take(void) {
++    const uint8_t *p = s_loader_plain;
++    uint32_t i = 0;
++    if (!p) return 0;
++    for (PsxRlVar *v = s_vars; v; v = v->next) {
++        if (v->clone) { v->assign(v->addr(), s_loader_objects[i++]); continue; }
++        memcpy(v->addr(), p, v->bytes);
++        p += (v->bytes + 15u) & ~(size_t)15u;
++    }
++    return 1;
++}
++#endif
++
+ void psx_rl_snapshot_hold(PsxRlSnapshot *s) { if (s) atomic_fetch_add(&s->refs, 1); }
+ void psx_rl_snapshot_drop(PsxRlSnapshot *s) {
+     if (s && atomic_fetch_sub(&s->refs, 1) == 1) snapshot_free(s);
 diff --git a/runtime/src/render_copy/rc2_names.h b/runtime/src/render_copy/rc2_names.h
 index 3462efa..d3de040 100644
 --- a/runtime/src/render_copy/rc2_names.h

@@ -90,6 +90,8 @@ public class GameActivity extends SDLActivity {
             Log.w("dnttk", "aim assist: " + e);
         }
         super.onCreate(state);
+        // The library is loaded now, by this thread; the game will run in another (see psx_rl_loader_keep).
+        try { nativeLoaded(); } catch (UnsatisfiedLinkError e) { Log.w("dnttk", "startup values: " + e); }
         running = true;
         // The renderer draws from its own thread and has to know which window is the app's now:
         // Android takes it away in the background and gives another on the way back.
@@ -108,6 +110,7 @@ public class GameActivity extends SDLActivity {
         }
     }
 
+    private static native void nativeLoaded();
     private static native void nativeSurface(Surface surface);
     private static native void nativeVsync(long nanos);
 

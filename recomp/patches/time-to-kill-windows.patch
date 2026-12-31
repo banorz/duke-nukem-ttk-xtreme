@@ -720,10 +720,10 @@ index fdef2b6..d9f4ba0 100644
      PSXFrameRecord *r = &s_frame_history[idx];
 diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
 new file mode 100644
-index 0000000..c5f0ed6
+index 0000000..5772393
 --- /dev/null
 +++ b/runtime/src/gl_remote.c
-@@ -0,0 +1,898 @@
+@@ -0,0 +1,911 @@
 +/* gl_remote.c - the game process's side of OpenGL in another process.
 + * See gl_remote.h and gl_remote_proto.h. Windows only. */
 +#if defined(_WIN32) || defined(__ANDROID__)
@@ -1542,20 +1542,33 @@ index 0000000..c5f0ed6
 +    if (!glr_enabled()) return SDL_GL_GetCurrentWindow();
 +    return t_win;
 +}
-+/* A fence with a device of ours (Direct3D 12, Vulkan: gpu_dev_core.inc) is
-+ * the same for every caller: the device runs every context's commands in one
-+ * order, so "after this fence" is "after this command" already, and its
-+ * answer is always 1. Asking for that answer made the caller wait until the
-+ * device had run everything before it, and the caller is the thread the game
-+ * runs on: on a phone with the graphics processor busy that was 7 to 10 ms a
-+ * picture, 600 ms of every second at 60 pictures. It is sent like any other
-+ * command. (Real OpenGL gives a real fence: it still answers.) */
++/* A fence with a device of ours (Direct3D 12, Vulkan: gpu_dev_core.inc).
++ *
++ * A fence is how one context tells another "what I drew is there": a render
++ * thread makes one after a picture, and the context that shows it waits for
++ * it. Each context has its own ring and its own device thread, so that order
++ * is not given: it used to come from asking the device for the fence's
++ * answer, which made the caller wait until the device had run its ring. The
++ * caller of some fences is the thread the game runs on: on a phone with the
++ * graphics processor busy that was 7 to 10 ms a picture, 600 ms of every
++ * second at 60 pictures.
++ *
++ * The fence is numbered here and sent like any other command. The device
++ * marks the number when it runs the command, and a wait for that number is
++ * a wait of the other context's device thread, not of a caller. (Sent with
++ * no number and no wait, a picture could be shown before the commands that
++ * draw it had run: an older one came up in its place.) Real OpenGL gives a
++ * real fence and still answers. */
 +static GLsync APIENTRY dev_FenceSync(GLenum c, GLbitfield flags) {
++    static _Atomic uint32_t next = 2u;
++    uint32_t id = atomic_fetch_add(&next, 1u);
++    while (id < 2u) id = atomic_fetch_add(&next, 1u);   /* 0: none; 1: a fence that was answered */
++    (void)flags;
 +    uint64_t *q = glr_begin(GLR_OP_glFenceSync, 2u, 0);
 +    q[0] = (uint64_t)(int64_t)c;
-+    q[1] = (uint64_t)(int64_t)flags;
++    q[1] = (uint64_t)id;
 +    glr_send();
-+    return (GLsync)(uintptr_t)1;
++    return (GLsync)(uintptr_t)id;
 +}
 +static int dev_is_ours(void) {
 +#ifdef __ANDROID__
@@ -4226,10 +4239,10 @@ index 0000000..e5243dc
 +#endif
 diff --git a/runtime/src/gpu_dev_core.inc b/runtime/src/gpu_dev_core.inc
 new file mode 100644
-index 0000000..ca599bc
+index 0000000..b156fcb
 --- /dev/null
 +++ b/runtime/src/gpu_dev_core.inc
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,332 @@
 +/* gpu_dev_core.inc - the commands, for every graphics device (see
 + * gpu_dev.h). Included at the end of a device file, after its Tex, Buf,
 + * Program, Ctx, its Device D and the functions gpu_dev_core.h lists. */
@@ -4302,6 +4315,29 @@ index 0000000..ca599bc
 +static void dev_idle(void) {
 +    if (t_has) { t_has = false; D.lock.unlock(); }
 +}
++/* Fences by number (gl_remote.c, dev_FenceSync): a slot holds the newest
++ * number run of those that share it. Numbers go up, so a later one in the
++ * slot says this one's turn has passed. */
++static std::atomic<uint32_t> s_fence_run[4096];
++static bool fence_ran(uint32_t id) {
++    return (int32_t)(s_fence_run[id & 4095u].load(std::memory_order_acquire) - id) >= 0;
++}
++/* Another context's fence: this thread gives the device up until that
++ * context has run it. */
++static void fence_wait(const Ctx *c, uint32_t id) {
++    if (id < 2u || fence_ran(id)) return;
++    dev_idle();
++    const auto from = std::chrono::steady_clock::now();
++    for (unsigned spin = 0; !fence_ran(id); spin++) {
++        if (spin < 200u) std::this_thread::yield();
++        else std::this_thread::sleep_for(std::chrono::microseconds(50));
++        if ((spin & 1023u) == 1023u && std::chrono::steady_clock::now() - from > std::chrono::seconds(2)) {
++            fprintf(stderr, "psx-gl-server: fence %u did not come in 2 s: going on without it\n", id);
++            break;
++        }
++    }
++    dev_take(c);
++}
 +static void dev_exec(Ctx *c, uint32_t op, const uint64_t *a, uint32_t nargs, uint64_t *answer, uint8_t *area, uint32_t *answer_bytes) {
 +    dev_take(c);
 +    const uint8_t *data = (const uint8_t *)(a + nargs);
@@ -4363,7 +4399,8 @@ index 0000000..ca599bc
 +    }
 +    case GLR_OP_glBeginQuery: c->query_begin = now_ns(); break;
 +    case GLR_OP_glEndQuery: case GLR_OP_glQueryCounter: case GLR_OP_glCompileShader: case GLR_OP_glLinkProgram: case GLR_OP_glDeleteShader:
-+    case GLR_OP_glDeleteSync: case GLR_OP_glWaitSync: break;
++    case GLR_OP_glDeleteSync: break;
++    case GLR_OP_glWaitSync: fence_wait(c, U(0)); break;
 +    case GLR_OP_glBindBuffer: if (U(0) == 0x8892) c->array_buf = U(1); else if (U(0) == 0x8C2A) c->texture_buf = U(1); else c->other_buf = U(1); break;
 +    case GLR_OP_glBindFramebuffer: if (U(0) != 0x8CA8) c->draw_fbo = U(1); if (U(0) != 0x8CA9) c->read_fbo = U(1); break;
 +    case GLR_OP_glBindRenderbuffer: c->rbo = U(1); break;
@@ -4417,8 +4454,11 @@ index 0000000..ca599bc
 +    case GLR_OP_glCheckFramebufferStatus: *answer = 0x8CD5; break;
 +    case GLR_OP_glCreateProgram: *answer = D.next_name; D.program[D.next_name++] = new Program(); break;
 +    case GLR_OP_glCreateShader: { Shader *s = new Shader(); s->type = U(0); *answer = D.next_name; D.shader[D.next_name++] = s; break; }
-+    case GLR_OP_glFenceSync: *answer = 1; break;
-+    case GLR_OP_glClientWaitSync: finish(); *answer = 0x911A; break;
++    case GLR_OP_glFenceSync: if (U(1) >= 2u) s_fence_run[U(1) & 4095u].store(U(1), std::memory_order_release); *answer = 1; break;
++    case GLR_OP_glClientWaitSync:
++        if (U(0) >= 2u && !fence_ran(U(0)) && a[2] == 0) { *answer = 0x911B; break; }   /* asked without waiting: not yet */
++        fence_wait(c, U(0));
++        finish(); *answer = 0x911A; break;
 +
 +    case GLR_H_PIXELSTORE: if (U(0) == 0x0CF5) c->unpack_align = I(1); else if (U(0) == 0x0CF2) c->unpack_row = I(1); else if (U(0) == 0x0D05) c->pack_align = I(1); break;
 +    case GLR_H_GEN: {

@@ -248,7 +248,8 @@ static void camera_action(int action) {
         return;
     }
     // D10I2: above, classic, left, right.
-    shoulder=shoulder==0?camera_classic:shoulder==camera_classic?-1:shoulder<0?1:0;
+    // Xtreme: above, left, right. The classic height is no longer offered.
+    shoulder=shoulder==0?-1:shoulder<0?1:0;
     const char* text=shoulder==0?"CAMERA: ABOVE":shoulder==camera_classic?"CAMERA: CLASSIC":shoulder<0?"CAMERA: LEFT SHOULDER":"CAMERA: RIGHT SHOULDER";
     host_osd_push_centered(text,1500);
     std::fprintf(stderr,"[TTK input] %s\n",text);
@@ -774,10 +775,10 @@ int input_no_key() {return no_key;}
 bool input_first_person() {return first_person;}
 int input_shoulder() {return shoulder;}
 void input_set_view(bool first) {first_person=first;}
-void input_set_shoulder(int side) {shoulder=side==camera_classic?camera_classic:side>0?1:side<0?-1:0;}
+void input_set_shoulder(int side) {shoulder=side==camera_classic?0:side>0?1:side<0?-1:0;}
 int input_shoulder_value(const char* name) {
     if(!name) return 0;
-    return !std::strcmp(name,"right") ? 1 : !std::strcmp(name,"left") ? -1 : !std::strcmp(name,"classic") ? camera_classic : 0;
+    return !std::strcmp(name,"right") ? 1 : !std::strcmp(name,"left") ? -1 : 0;   // a saved "classic" is the above view now
 }
 const char* input_shoulder_name(int side) {return side==camera_classic ? "classic" : side>0 ? "right" : side<0 ? "left" : "center";}
 const char* input_binding_name(Action action) {

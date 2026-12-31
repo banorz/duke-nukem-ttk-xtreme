@@ -70,6 +70,8 @@ public class SetupActivity extends Activity {
         options.setOrientation(LinearLayout.VERTICAL);
         option("Touch controls", "show", new String[] { "auto", "on", "off" },
             new String[] { "Automatic: hidden while a gamepad is connected", "Always shown", "Off" });
+        option("Look sensitivity", "look_speed", new String[] { "normal", "slow", "fast", "fastest" },
+            new String[] { "Normal", "Slow", "Fast", "Fastest" });
         // 30 first, the default: on the phones tried 60 does not hold (README).
         option("Frame rate", "frame_rate", new String[] { "original", "60" },
             new String[] { "30, as the original", "60: experimental; too heavy with Ultra graphics" });

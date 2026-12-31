@@ -16,9 +16,9 @@ import java.util.ArrayList;
  * (android_port.c), so every button here is a pad button and takes the action
  * the pad bindings give it.
  *
- * One layout: the left stick walks and side-steps. A finger anywhere else on
- * the picture is a second stick, drawn where it lands while it is held, that
- * turns and looks (it keeps turning while held off centre). The finger on
+ * One layout: the left stick walks and side-steps, the right stick turns and
+ * looks (it keeps turning while held off centre); each starts where the thumb
+ * lands on its side of the picture. The finger on
  * FIRE aims by dragging instead: the view turns by as much as the finger
  * travels and stays there when it stops. While the game shows a menu the controls
  * are a menu's: four arrows, OK and BACK. SHOW: "auto" hides the controls while a real gamepad is
@@ -54,6 +54,8 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     /** The finger on FIRE, which aims by dragging: its pointer and where it was last. */
     private int dragPointer = -1; private float dragX, dragY;
+    /** LOOK SENSITIVITY: the look stick at full tilt, as a part of the pad's; a drag follows it. */
+    private final float lookSpeed;
     private final String show;
     private final InputManager inputs;
     private boolean shown;
@@ -71,17 +73,19 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         super(context);
         SharedPreferences p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         show = p.getString("show", "auto");
+        String speed = p.getString("look_speed", "normal");
+        lookSpeed = "slow".equals(speed) ? 0.3f : "fast".equals(speed) ? 0.7f : "fastest".equals(speed) ? 1f : 0.45f;
         int alpha = p.getInt("opacity", 45) * 255 / 100;
         ring.setStyle(Paint.Style.STROKE); ring.setColor(0xffffffff); ring.setAlpha(alpha);
         fill.setStyle(Paint.Style.FILL); fill.setColor(0xffffffff);
         text.setColor(0xffffffff); text.setAlpha(Math.min(255, alpha + 60)); text.setTextAlign(Paint.Align.CENTER);
-        // The right hand: fire under the thumb, the rest around it.
-        add("FIRE", RTRIGGER, 2.5f, 9.3f, 1.6f, false);
-        add("JUMP", SOUTH, 5.5f, 11.0f, 1.1f, false);
-        add("USE", WEST, 5.3f, 8.6f, 1.0f, false);
-        add("CROUCH", EAST, 1.5f, 6.3f, 1.0f, false);
-        add("GRAB", LTRIGGER, 3.9f, 6.2f, 1.0f, false);
-        add("KICK", RSTICK, 7.5f, 10.0f, 0.85f, false);
+        // The right hand: the look stick in the corner, as the walk stick on the left; fire beside it, the rest around.
+        add("FIRE", RTRIGGER, 7.3f, 10.3f, 1.5f, false);
+        add("JUMP", SOUTH, 6.6f, 7.4f, 1.1f, false);
+        add("USE", WEST, 9.4f, 8.2f, 1.0f, false);
+        add("KICK", RSTICK, 10.0f, 10.9f, 0.85f, false);
+        add("CROUCH", EAST, 1.4f, 5.9f, 1.0f, false);
+        add("GRAB", LTRIGGER, 3.9f, 5.6f, 1.0f, false);
         // The top row: weapons and items on the right, the rest on the left.
         add("W-", LSHOULDER, 8.9f, 1.3f, 0.85f, false);
         add("W+", RSHOULDER, 6.9f, 1.3f, 0.85f, false);
@@ -194,8 +198,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         }
         if (menu) return;
         drawStick(c, left, restX(), restY());
-        // The look stick shows only while a finger holds it, where the finger landed.
-        if (right.pointer >= 0) drawStick(c, right, right.ox, right.oy);
+        drawStick(c, right, getWidth() - restX(), restY());
     }
     private void drawStick(Canvas c, Stick s, float restX, float restY) {
         float ox = s.pointer >= 0 ? s.ox : restX, oy = s.pointer >= 0 ? s.oy : restY, range = stickRange();
@@ -232,16 +235,15 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
             return;
         }
         if (menu) return;
-        // The walk stick starts wherever the left thumb lands, in its corner; anywhere else is the look stick.
-        boolean corner = x < getWidth() * 0.36f && y > getHeight() * 0.3f;
-        Stick s = corner && left.pointer < 0 ? left : right;
+        // A stick starts wherever the thumb lands, in its half of the picture.
+        Stick s = x < getWidth() / 2f ? left : right;
         if (s.pointer >= 0) return;
         s.pointer = id; s.ox = x; s.oy = y; s.x = s.y = 0;
     }
     private void move(int id, float x, float y) {
         if (dragPointer == id) {
             // Dragged, not held: only the travel since the last report counts.
-            float k = LOOK_COUNTS / Math.max(1, getWidth());
+            float k = LOOK_COUNTS * (lookSpeed / 0.45f) / Math.max(1, getWidth());
             try { nativeLook((x - dragX) * k, (y - dragY) * k); } catch (UnsatisfiedLinkError e) { /* not loaded yet */ }
             dragX = x; dragY = y;
             return;
@@ -262,6 +264,8 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         for (Stick s : new Stick[] { left, right }) if (s.pointer == id) { s.pointer = -1; s.x = s.y = 0; }
     }
 
+    /** The look stick: fine near the centre, and never the pad's full speed unless asked. */
+    private float look(float v) { return Math.signum(v) * (float) Math.pow(Math.abs(v), 1.6) * lookSpeed; }
     private static int axis(float v) { return Math.round(Math.max(-1, Math.min(1, v)) * 32767); }
 
     private void send() {
@@ -275,7 +279,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         if (movie) mask = touches > 0 ? 1 << START : 0;
         // The view is never levelled for the player here: the look stick does it.
         try {
-            nativeState(shown, axis(left.x), axis(left.y), axis(right.x), axis(right.y), lt, rt, mask, false);
+            nativeState(shown, axis(left.x), axis(left.y), axis(look(right.x)), axis(look(right.y) * 0.7f), lt, rt, mask, false);
         } catch (UnsatisfiedLinkError e) {
             // The game's library is not loaded yet.
         }

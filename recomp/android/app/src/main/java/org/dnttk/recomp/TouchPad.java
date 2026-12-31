@@ -74,7 +74,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         SharedPreferences p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         show = p.getString("show", "auto");
         String speed = p.getString("look_speed", "normal");
-        lookSpeed = "slow".equals(speed) ? 0.3f : "fast".equals(speed) ? 0.7f : "fastest".equals(speed) ? 1f : 0.45f;
+        lookSpeed = "slow".equals(speed) ? 0.5f : "fast".equals(speed) ? 0.85f : "fastest".equals(speed) ? 1f : 0.7f;
         int alpha = p.getInt("opacity", 45) * 255 / 100;
         ring.setStyle(Paint.Style.STROKE); ring.setColor(0xffffffff); ring.setAlpha(alpha);
         fill.setStyle(Paint.Style.FILL); fill.setColor(0xffffffff);
@@ -243,7 +243,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     private void move(int id, float x, float y) {
         if (dragPointer == id) {
             // Dragged, not held: only the travel since the last report counts.
-            float k = LOOK_COUNTS * (lookSpeed / 0.45f) / Math.max(1, getWidth());
+            float k = LOOK_COUNTS * (lookSpeed / 0.7f) / Math.max(1, getWidth());
             try { nativeLook((x - dragX) * k, (y - dragY) * k); } catch (UnsatisfiedLinkError e) { /* not loaded yet */ }
             dragX = x; dragY = y;
             return;
@@ -265,7 +265,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     }
 
     /** The look stick: fine near the centre, and never the pad's full speed unless asked. */
-    private float look(float v) { return Math.signum(v) * (float) Math.pow(Math.abs(v), 1.6) * lookSpeed; }
+    private float look(float v) { return Math.signum(v) * (float) Math.pow(Math.abs(v), 1.25) * lookSpeed; }
     private static int axis(float v) { return Math.round(Math.max(-1, Math.min(1, v)) * 32767); }
 
     private void send() {
@@ -279,7 +279,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         if (movie) mask = touches > 0 ? 1 << START : 0;
         // The view is never levelled for the player here: the look stick does it.
         try {
-            nativeState(shown, axis(left.x), axis(left.y), axis(look(right.x)), axis(look(right.y) * 0.7f), lt, rt, mask, false);
+            nativeState(shown, axis(left.x), axis(left.y), axis(look(right.x)), axis(look(right.y) * 0.8f), lt, rt, mask, false);
         } catch (UnsatisfiedLinkError e) {
             // The game's library is not loaded yet.
         }

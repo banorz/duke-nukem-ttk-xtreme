@@ -109,6 +109,13 @@ extern "C" void ttk_live_env_unpack(const char* in,size_t len) {
         else if(!std::strcmp(name,"PSX_AO")) psx_mod_gpu_set_post(1,!std::strcmp(value,"on"));
         else if(!std::strcmp(name,"PSX_CRT")) psx_mod_gpu_set_post(2,!std::strcmp(value,"curved") ? 2 : !std::strcmp(value,"flat") ? 1 : 0);
         else if(!std::strcmp(name,"PSX_REFLECTIONS")) psx_mod_gpu_set_post(9,std::strcmp(value,"off")!=0);
+        else if(!std::strcmp(name,"PSX_SPECULAR")) psx_mod_gpu_set_post(30,std::strcmp(value,"off")!=0);
+        else if(!std::strcmp(name,"PSX_HALOS")) psx_mod_gpu_set_post(31,std::strcmp(value,"off")!=0);
+        else if(!std::strcmp(name,"PSX_CONTACT_SHADOWS")) psx_mod_gpu_set_post(32,std::strcmp(value,"off")!=0);
+        else if(!std::strcmp(name,"PSX_HAZE")) psx_mod_gpu_set_post(33,std::strcmp(value,"off")!=0);
+        else if(!std::strcmp(name,"PSX_WATER")) psx_mod_gpu_set_post(34,std::strcmp(value,"off")!=0);
+        else if(!std::strcmp(name,"PSX_MOTION_BLUR")) psx_mod_gpu_set_post(36,std::strcmp(value,"off")!=0);
+        else if(!std::strcmp(name,"PSX_COLOR")) psx_mod_gpu_set_post(35,!std::strcmp(value,"bright") ? 3 : !std::strcmp(value,"film") ? 2 : !std::strcmp(value,"vivid") ? 1 : 0);
         else if(!std::strcmp(name,"PSX_BLOOM")) psx_mod_gpu_set_post(4,!std::strcmp(value,"strong") ? 3 : !std::strcmp(value,"normal") ? 2 : !std::strcmp(value,"soft") ? 1 : 0);
         else if(!std::strcmp(name,"PSX_TEXTURE_FILTER")) psx_mod_gpu_set_post(3,!std::strcmp(value,"double") ? 3 : !std::strcmp(value,"sharp") ? 2 : !std::strcmp(value,"smooth") ? 1 : 0);
     }

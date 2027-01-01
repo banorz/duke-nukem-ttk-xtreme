@@ -69,6 +69,7 @@
 #include "sound_test_audio.h"
 #include "night_vision_audio.h"
 #include "spu.h"
+extern "C" void spu_set_hd(int on);   // Xtreme: HD SOUND (spu.c)
 #include "enemy_pool.h"
 #include "console_syntax.h"
 #include "hidden_titles.h"
@@ -441,6 +442,8 @@ std::vector<Screen> make_screens() {
         {"DUKE TALK",Section::Controls,"duke_talk","DNTTK_DUKE_TALK",true,"OFF: DUKE NEVER SPEAKS. EDUKE32 HAS THE SAME OPTION",
          {{"ON","on","\"on\""},{"OFF","off","\"off\""}},0},
         // The echo of the place Duke stands in (room_reverb.inc).
+        {"HD SOUND",Section::Controls,"hd_sound","PSX_HD_AUDIO",true,"SOUNDS PLAYED WITH A FINER CURVE BETWEEN SAMPLES: CLEARER HIGHS",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},1},
         {"REVERB",Section::Controls,"room_echo","DNTTK_ROOM_REVERB",true,"SOUNDS ECHO BY THE PLACE: STREET, ROOM, HALL, UNDER WATER",
          {{"ON","on","\"on\""},{"OFF","off","\"off\""}},0},
         // D19AI: SOUND TEST, the last row, its speaker icon as the value.
@@ -531,6 +534,20 @@ std::vector<Screen> make_screens() {
          {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
         {"REFLECTIONS",Section::Controls,"reflections","PSX_REFLECTIONS",true,"FLOORS MIRROR WHAT IS IN THE PICTURE, MORE AT A LOW ANGLE",
          {{"OFF","off","\"off\""},{"ON","on","\"on\""}},1},
+        {"LIGHT GLINTS",Section::Controls,"specular","PSX_SPECULAR",true,"LIGHTS GLINT ON FLOORS AND WALLS THAT SHINE",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},1},
+        {"LIGHT HALOS",Section::Controls,"halos","PSX_HALOS",true,"A GLOW IN THE AIR AROUND LAMPS, FIRE AND SHOTS",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},1},
+        {"CONTACT SHADOWS",Section::Controls,"contact_shadows","PSX_CONTACT_SHADOWS",true,"SHORT SHADOWS WHERE THINGS MEET THE GROUND AND THE WALLS",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},1},
+        {"HAZE",Section::Controls,"haze","PSX_HAZE",true,"FAR THINGS FADE INTO THE SKY OR THE DARK",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
+        {"WATER",Section::Controls,"water_reflections","PSX_WATER",true,"WATER MIRRORS THE LEVEL AND RIPPLES",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},1},
+        {"MOTION BLUR",Section::Controls,"motion_blur","PSX_MOTION_BLUR",true,"THE PICTURE SMEARS A LITTLE WHEN THE VIEW TURNS FAST",
+         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
+        {"COLOR",Section::Controls,"color","PSX_COLOR",true,"THE PICTURE'S TONE. BRIGHT LIFTS THE DARK END",
+         {{"ORIGINAL","off","\"off\""},{"VIVID","vivid","\"vivid\""},{"FILM","film","\"film\""},{"BRIGHT","bright","\"bright\""}},0},
         {"BLOOM",Section::Controls,"bloom","PSX_BLOOM",true,"LIGHT SPILLS AROUND NEON, FIRE AND MUZZLE FLASHES",
          {{"OFF","off","\"off\""},{"SOFT","soft","\"soft\""},{"NORMAL","normal","\"normal\""},{"STRONG","strong","\"strong\""}},3},
         {"CRT FILTER",Section::Controls,"crt_filter","PSX_CRT",true,"THE SCAN LINES AND PHOSPHOR STRIPES OF A 1998 TELEVISION",
@@ -2565,6 +2582,14 @@ void apply_live(const Row& r,int v) {
     if(key=="antialiasing") psx_mod_gpu_set_post(0,!std::strcmp(value,"fxaa"));
     if(key=="ambient_occlusion") psx_mod_gpu_set_post(1,!std::strcmp(value,"on"));
     if(key=="reflections") psx_mod_gpu_set_post(9,std::strcmp(value,"off")!=0);
+    if(key=="specular") psx_mod_gpu_set_post(30,std::strcmp(value,"off")!=0);
+    if(key=="halos") psx_mod_gpu_set_post(31,std::strcmp(value,"off")!=0);
+    if(key=="contact_shadows") psx_mod_gpu_set_post(32,std::strcmp(value,"off")!=0);
+    if(key=="haze") psx_mod_gpu_set_post(33,std::strcmp(value,"off")!=0);
+    if(key=="water_reflections") psx_mod_gpu_set_post(34,std::strcmp(value,"off")!=0);
+    if(key=="motion_blur") psx_mod_gpu_set_post(36,std::strcmp(value,"off")!=0);
+    if(key=="color") psx_mod_gpu_set_post(35,!std::strcmp(value,"bright") ? 3 : !std::strcmp(value,"film") ? 2 : !std::strcmp(value,"vivid") ? 1 : 0);
+    if(key=="hd_sound") spu_set_hd(std::strcmp(value,"off")!=0);
     if(key=="bloom") psx_mod_gpu_set_post(4,!std::strcmp(value,"strong") ? 3 : !std::strcmp(value,"normal") ? 2 : !std::strcmp(value,"soft") ? 1 : 0);
     if(key=="crt_filter") psx_mod_gpu_set_post(2,!std::strcmp(value,"curved") ? 2 : !std::strcmp(value,"flat") ? 1 : 0);
     if(key=="texture_filter") psx_mod_gpu_set_post(3,!std::strcmp(value,"double") ? 3 : !std::strcmp(value,"sharp") ? 2 : !std::strcmp(value,"smooth") ? 1 : 0);

@@ -7409,7 +7409,7 @@ index 0000000..eb18991
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec, dev_idle};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 21c96c9..8d3e550 100644
+index 21c96c9..f2630de 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -1,5 +1,6 @@
@@ -7795,16 +7795,17 @@ index 21c96c9..8d3e550 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10427,6 +10594,8 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10594,9 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
 +            pp_antialias(ww, wh);         /* the picture alone, before anything is laid over it */
++            pp_grade(ww, wh);             /* motion blur and tone, then the glow over them */
 +            pp_bloom(ww, wh);
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10542,6 +10711,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10712,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);
@@ -7812,12 +7813,39 @@ index 21c96c9..8d3e550 100644
              gs_window();
              gl_draw_movie(ww, wh, 1);     /* D18F: a console preview, over the menu and the tint */
              {
+@@ -11060,6 +11231,26 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
+         s_last_dw = g_wide_w; s_last_dh = disp_h;
+         return 1;
+     }
++    int fx_shown = 0;
++    if (band_fx_wanted()) {
++        /* Xtreme: the band effects (gpu_ssr.inc, gpu_ao.inc) work on a cache
++         * image; at the original rate the picture takes that way too. */
++        s_rp_path = GL_PRES_WIDE; s_rp_base_x = disp_x; s_rp_w = g_wide_w; s_rp_h = disp_h;
++        s_rp_linear = linear; s_rp_force_4_3 = 0;
++        s_rp_valid[0] = 0;
++        if (rp_copy_band(0, disp_y) && s_rp_tex[0]) {
++            gs_bind_fb(PSXGL_DRAW_FRAMEBUFFER, 0);
++            gs_disable(GL_SCISSOR_TEST);
++            glViewport(0, 0, ww, wh);
++            present_target_quad(s_rp_tex[0], s_rp_w, s_rp_h, 0, 0, s_rp_w, s_rp_h, linear, lx, ly, lw, lh, 1);
++            fx_shown = 1;
++        } else {
++            gs_bind_fb(PSXGL_DRAW_FRAMEBUFFER, 0);
++            gs_disable(GL_SCISSOR_TEST);
++            glViewport(0, 0, ww, wh);
++        }
++    }
++    if (!fx_shown)
+     present_target_quad(tex, g_wide_w, VRAM_H,
+                         0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1);
+     pres_record(GL_PRES_WIDE, disp_x, disp_y, g_wide_w, disp_h, lx, ly, lw, lh);
 diff --git a/runtime/src/gpu_post.inc b/runtime/src/gpu_post.inc
 new file mode 100644
-index 0000000..584f698
+index 0000000..8b9d557
 --- /dev/null
 +++ b/runtime/src/gpu_post.inc
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,424 @@
 +/* Post-processing of the presented picture, included by gpu_gl_renderer.c
 + * just before gl_swap_with_osd. Both passes work on a copy of the window, so
 + * they apply to every present path (VRAM, wide, redraw cache, movies) and to
@@ -8161,6 +8189,86 @@ index 0000000..584f698
 +    gs_disable(GL_BLEND);
 +    gs_window();
 +    s_pp_bloom_draws++;
++}
++
++/* PSX_COLOR=off|vivid|film|bright: the finished picture's tone, before the
++ * overlays. vivid: a little more contrast and colour. film: softer colour, a
++ * warm cast, gentle contrast. bright: the dark end lifted, for the original
++ * textures' crushed blacks.
++ * PSX_MOTION_BLUR=on: the picture smears along the way the view turned since
++ * the last one shown (the turn alone: the title's view rows, gpu_ssr.inc). */
++static const char *PP_GRADE_FS =
++    "#version 330\n"
++    "in vec2 v_uv; uniform sampler2D u_tex; out vec4 frag;\n"
++    "uniform vec4 u_g;\n"     /* gamma, contrast, saturation, warmth */
++    "uniform vec2 u_mb;\n"    /* the smear, in uv */
++    "void main(){\n"
++    "  vec3 c = textureLod(u_tex, v_uv, 0.0).rgb;\n"
++    "  if (dot(u_mb, u_mb) > 0.0) {\n"
++    "    for (int i = 1; i <= 4; i++) { vec2 o = u_mb * (float(i) / 4.0); c += textureLod(u_tex, v_uv + o, 0.0).rgb + textureLod(u_tex, v_uv - o, 0.0).rgb; }\n"
++    "    c /= 9.0;\n"
++    "  }\n"
++    "  c = pow(max(c, vec3(0.0)), vec3(u_g.x));\n"
++    "  float l = dot(c, vec3(0.299, 0.587, 0.114));\n"
++    "  c = mix(vec3(l), c, u_g.z);\n"
++    "  c = (c - 0.5) * u_g.y + 0.5;\n"
++    "  c *= vec3(1.0 + 0.06 * u_g.w, 1.0 + 0.015 * u_g.w, 1.0 - 0.07 * u_g.w);\n"
++    "  frag = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
++    "}\n";
++static GLuint s_pp_grade_prog = 0;
++static GLint s_pp_gr_uTex = -1, s_pp_gr_uG = -1, s_pp_gr_uMb = -1;
++extern int g_psx_fx[8], g_psx_view[9];
++static int pp_fx_mode(int slot, const char *name, int max) {
++    static int v[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
++    const int live = __atomic_load_n(&g_psx_fx[slot], __ATOMIC_RELAXED);
++    if (live >= 0) return live > max ? max : live;
++    if (v[slot] < 0) {
++        const char *e = getenv(name);
++        v[slot] = !e ? 0 : (!strcmp(e, "vivid") || !strcmp(e, "on") || e[0] == '1') ? 1 : (!strcmp(e, "film") || e[0] == '2') ? 2 : (!strcmp(e, "bright") || e[0] == '3') ? 3 : 0;
++        if (v[slot] > max) v[slot] = max;
++    }
++    return v[slot];
++}
++static void pp_grade(int ww, int wh) {
++    static int broken = 0;
++    const int in_play = __atomic_load_n(&g_psx_bloom_gate, __ATOMIC_RELAXED);
++    const int color = pp_fx_mode(5, "PSX_COLOR", 3), blur = in_play ? pp_fx_mode(6, "PSX_MOTION_BLUR", 1) : 0;
++    /* The view's turn since the last present, as a shift of the picture. */
++    static float last_yaw = 0.f, last_pitch = 0.f; static int have = 0;
++    float mbx = 0.f, mby = 0.f;
++    {
++        const float fx = (float)__atomic_load_n(&g_psx_view[6], __ATOMIC_RELAXED), fy = (float)__atomic_load_n(&g_psx_view[7], __ATOMIC_RELAXED), fz = (float)__atomic_load_n(&g_psx_view[8], __ATOMIC_RELAXED);
++        const float len = sqrtf(fx * fx + fy * fy + fz * fz);
++        if (len > 1e-3f) {
++            const float yaw = atan2f(fx, fz), pitch = asinf(fy / len);
++            if (have && blur) {
++                float dy = yaw - last_yaw, dp = pitch - last_pitch;
++                if (dy > 3.14159265f) dy -= 6.2831853f; else if (dy < -3.14159265f) dy += 6.2831853f;
++                /* Half the turn (a shutter open half the time), at most 2.5% of the picture. */
++                const float focal_uv_x = (float)wh * (2.f / 3.f) / (float)ww, focal_uv_y = 2.f / 3.f;
++                mbx = dy * focal_uv_x * 0.5f; mby = -dp * focal_uv_y * 0.5f;
++                const float m = sqrtf(mbx * mbx + mby * mby);
++                if (m > 0.025f) { mbx *= 0.025f / m; mby *= 0.025f / m; }
++                if (m < 0.0008f) { mbx = 0.f; mby = 0.f; }
++            }
++            last_yaw = yaw; last_pitch = pitch; have = 1;
++        } else have = 0;
++    }
++    if ((!color && mbx == 0.f && mby == 0.f) || broken || !s_present_vao) return;
++    if (!s_pp_grade_prog) {
++        s_pp_grade_prog = build_program(PP_VS, PP_GRADE_FS);
++        if (!s_pp_grade_prog) { broken = 1; fprintf(stderr, "[post] the colour shader did not build; colour and motion blur are off\n"); return; }
++        s_pp_gr_uTex = p_glGetUniformLocation(s_pp_grade_prog, "u_tex");
++        s_pp_gr_uG = p_glGetUniformLocation(s_pp_grade_prog, "u_g");
++        s_pp_gr_uMb = p_glGetUniformLocation(s_pp_grade_prog, "u_mb");
++    }
++    static const float looks[4][4] = { { 1.f, 1.f, 1.f, 0.f }, { 0.97f, 1.10f, 1.20f, 0.f }, { 1.03f, 1.06f, 0.90f, 1.f }, { 0.82f, 1.02f, 1.05f, 0.f } };
++    if (!pp_grab(ww, wh)) return;
++    gs_use_prog(s_pp_grade_prog);
++    p_glUniform1i(s_pp_gr_uTex, 0);
++    p_glUniform4f(s_pp_gr_uG, looks[color][0], looks[color][1], looks[color][2], looks[color][3]);
++    p_glUniform2f(s_pp_gr_uMb, mbx, mby);
++    pp_draw(ww, wh);
 +}
 diff --git a/runtime/src/gpu_probe.c b/runtime/src/gpu_probe.c
 index aa02640..13c0f91 100644
@@ -8659,10 +8767,10 @@ index 0000000..63df8c2
 +#endif
 diff --git a/runtime/src/gpu_ssr.inc b/runtime/src/gpu_ssr.inc
 new file mode 100644
-index 0000000..8cc9db9
+index 0000000..e2dbd09
 --- /dev/null
 +++ b/runtime/src/gpu_ssr.inc
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,340 @@
 +/* Reflections on floors, included by gpu_gl_renderer.c after gpu_ao.inc. Runs
 + * on a frame's band right after it has been copied into its cache image,
 + * before ambient occlusion, on the depth the host triangles left.
@@ -8678,14 +8786,24 @@ index 0000000..8cc9db9
 + * pixel's colour is the reflection. Only what is in the picture can be
 + * reflected, so a ray that leaves it fades out. Stronger at grazing angles,
 + * and only as far as the floor's own texels look like a surface that shines.
-+ *   PSX_REFLECTIONS_DEBUG=1|2|3  developer: facings, upward share, material. */
++ *   PSX_REFLECTIONS_DEBUG=1|2|3  developer: facings, upward share, material.
++ *
++ * The same pass, on the same places and facings, adds the glint of each light
++ * on surfaces that shine, a halo in the air around lights, short shadows
++ * where things meet, a haze over far things, and water (a level surface where
++ * blue leads) that mirrors more and ripples. Each has its own switch. */
 +static const char *SSR_FS =
 +    "#version 330\n"
 +    "in vec2 v_uv; uniform sampler2D u_col; uniform sampler2D u_depth; out vec4 frag;\n"
 +    "uniform vec2 u_px;\n"    /* one pixel in uv */
 +    "uniform vec2 u_f;\n"     /* focal length over the band's width and height */
 +    "uniform vec3 u_up;\n"    /* up, as the eye sees it (x right, y down, z ahead) */
-+    "uniform vec2 u_k;\n"     /* strength, 0 */
++    "uniform vec2 u_k;\n"     /* reflection strength, developer view */
++    "uniform vec4 u_fx;\n"    /* specular, halos, contact shadows, haze */
++    "uniform vec4 u_w;\n"     /* water strength, time, 0, 0 */
++    "uniform vec3 u_mx, u_my, u_mz;\n"   /* the world's axes as the eye sees them */
++    "uniform vec3 u_eye;\n"   /* the eye in the world, wrapped */
++    "uniform int u_nl; uniform vec4 u_l[64];\n"   /* lights before the eye: place + reach, colour */
 +    "float Q(vec2 uv){ return 1.0 - textureLod(u_depth, uv, 0.0).r; }\n"
 +    "vec3 P(vec2 uv, float q){ float z = 16.0 / q; return vec3((uv - 0.5) / u_f * z, z); }\n"
 +    "void main(){\n"
@@ -8705,14 +8823,12 @@ index 0000000..8cc9db9
 +    "  n /= nl; if (dot(n, p) > 0.0) n = -n;\n"
 +    "  float up = dot(n, u_up);\n"
 +    "  if (u_k.y > 0.5 && u_k.y < 2.5) { frag = vec4(n * 0.5 + 0.5, c.a); if (u_k.y > 1.5) frag = vec4(vec3(up * 0.5 + 0.5), c.a); return; }\n"
-+    "  if (up < 0.93) return;\n"
-+    "  vec3 v = normalize(p), r = reflect(v, n);\n"
-+    "  if (r.z < 0.02) return;\n"
-+    "  float fres = pow(1.0 - clamp(dot(-v, n), 0.0, 1.0), 2.5);\n"
-+    /* The floor's own material, as far as its texels tell: an even surface
-+     * (asphalt, tiles, stone slabs, metal) takes a reflection, a busy one
-+     * (gravel, planks, rubble) little, and grass or earth, where green or a
-+     * warm brown leads, none. The picture has nothing else to say about it. */
++    "  vec3 v = normalize(p);\n"
++    "  float pl = length(p);\n"
++    /* The surface's own material, as far as its texels tell: an even one
++     * (asphalt, tiles, stone slabs, metal) shines, a busy one (gravel,
++     * planks, rubble) little, and grass or earth, where green or a warm
++     * brown leads, not at all. The picture has nothing else to say. */
 +    "  vec3 c1 = textureLod(u_col, v_uv + ox * 3.0, 0.0).rgb, c2 = textureLod(u_col, v_uv - ox * 3.0, 0.0).rgb;\n"
 +    "  vec3 c3 = textureLod(u_col, v_uv + oy * 3.0, 0.0).rgb, c4 = textureLod(u_col, v_uv - oy * 3.0, 0.0).rgb;\n"
 +    "  vec3 lw = vec3(0.299, 0.587, 0.114);\n"
@@ -8724,43 +8840,128 @@ index 0000000..8cc9db9
 +    "  float green = smoothstep(0.0, 0.06, av.g - max(av.r, av.b));\n"
 +    "  float earth = sat * smoothstep(0.0, 0.08, av.r - av.b) * smoothstep(0.25, 0.55, sat);\n"
 +    "  float gloss = (1.0 - smoothstep(0.03, 0.12, busy)) * (1.0 - green) * (1.0 - earth);\n"
-+    "  if (u_k.y > 2.5) { frag = vec4(vec3(gloss), c.a); return; }\n"
-+    "  float w = u_k.x * gloss * (0.06 + 0.94 * fres) * smoothstep(0.93, 0.985, up);\n"
-+    "  if (w < 0.004) return;\n"
-+    "  float jit = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));\n"
-+    "  float t = p.z * 0.012 * (1.0 + jit), t0 = 0.0, hit = 0.0;\n"
-+    "  vec2 huv = v_uv;\n"
-+    "  for (int i = 0; i < 30; i++) {\n"
-+    "    vec3 s = p + r * t;\n"
-+    "    vec2 uv = 0.5 + s.xy / s.z * u_f;\n"
-+    "    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;\n"
-+    "    float qs = Q(uv);\n"
-+    "    if (qs > 0.0) {\n"
-+    "      float dz = s.z - 16.0 / qs;\n"
-+    "      if (dz > 0.0 && dz < max(s.z * 0.05, (t - t0) * 1.5)) {\n"
-+    "        float a = t0, b = t;\n"
-+    "        for (int k = 0; k < 5; k++) {\n"
-+    "          float m = 0.5 * (a + b); vec3 sm = p + r * m; vec2 um = 0.5 + sm.xy / sm.z * u_f; float qm = Q(um);\n"
-+    "          if (qm > 0.0 && sm.z - 16.0 / qm > 0.0) { b = m; uv = um; } else a = m;\n"
-+    "        }\n"
-+    "        huv = uv; hit = 1.0; break;\n"
-+    "      }\n"
-+    "    }\n"
-+    "    t0 = t; t *= 1.22;\n"
++    /* Water: a level surface where blue clearly leads. */
++    "  float water = u_w.x > 0.0 ? smoothstep(0.93, 0.985, up) * smoothstep(1.25, 1.5, av.b / max(av.r, 0.02)) * smoothstep(1.02, 1.15, av.b / max(av.g, 0.02)) * smoothstep(0.08, 0.16, mx) : 0.0;\n"
++    "  if (u_k.y > 2.5) { frag = vec4(mix(vec3(gloss), vec3(0.1, 0.4, 1.0), water), c.a); return; }\n"
++    "  vec3 rgb = c.rgb;\n"
++    /* Lights: where each one's glint falls, and the strongest one here. */
++    "  vec3 spec = vec3(0.0); float best = 0.0, sum = 0.0; vec3 bl = vec3(0.0);\n"
++    "  for (int i = 0; i < u_nl; i++) {\n"
++    "    vec4 lp = u_l[i * 2]; vec3 lc = u_l[i * 2 + 1].rgb;\n"
++    "    vec3 d = lp.xyz - p; float dist = length(d);\n"
++    "    if (dist >= lp.w || dist < 1.0) continue;\n"
++    "    float a = 1.0 - dist / lp.w; a *= a;\n"
++    "    vec3 l = d / dist; float nl2 = dot(n, l);\n"
++    "    if (nl2 <= 0.0) continue;\n"
++    "    float e = a * max(lc.r, max(lc.g, lc.b)) * nl2;\n"
++    "    sum += e; if (e > best) { best = e; bl = d; }\n"
++    "    vec3 h = normalize(l - v);\n"
++    "    spec += lc * (a * pow(max(dot(n, h), 0.0), mix(40.0, 90.0, water)));\n"
 +    "  }\n"
-+    "  if (hit == 0.0) return;\n"
-+    "  vec2 e = min(huv, 1.0 - huv);\n"
-+    "  float fade = smoothstep(0.0, 0.08, min(e.x, e.y)) * (1.0 - smoothstep(0.7, 1.0, t / (p.z * 6.0)));\n"
-+    "  vec3 refl = textureLod(u_col, huv, 0.0).rgb;\n"
-+    "  frag = vec4(mix(c.rgb, refl, clamp(w * fade, 0.0, 1.0)), c.a);\n"
++    /* Contact shadows: a short walk from the surface toward its strongest
++     * light; something drawn in the way, close by, shades it. */
++    "  float jit = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));\n"
++    "  if (u_fx.z > 0.0 && best > 0.02) {\n"
++    "    float reach = min(length(bl) * 0.9, pl * 0.06);\n"
++    "    vec3 st = normalize(bl) * (reach / 8.0);\n"
++    "    vec3 s = p + n * (pl * 0.002) + st * jit;\n"
++    "    float occ = 0.0;\n"
++    "    for (int i = 0; i < 8; i++) {\n"
++    "      s += st;\n"
++    "      if (s.z <= 1.0) break;\n"
++    "      vec2 uv = 0.5 + s.xy / s.z * u_f;\n"
++    "      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;\n"
++    "      float qs = Q(uv); if (qs <= 0.0) continue;\n"
++    "      float dz = s.z - 16.0 / qs;\n"
++    "      if (dz > pl * 0.0015 && dz < pl * 0.03) { occ = 1.0 - float(i) / 10.0; break; }\n"
++    "    }\n"
++    "    rgb *= 1.0 - u_fx.z * occ * 0.55 * clamp(best / (sum * 0.6 + 0.12), 0.0, 1.0);\n"
++    "  }\n"
++    "  rgb += spec * u_fx.x * max(gloss, water) * 0.5;\n"
++    /* Reflections: level surfaces mirror the eye's ray. Water ripples. */
++    "  float fl = smoothstep(0.93, 0.985, up);\n"
++    "  vec3 nr = n;\n"
++    "  if (water > 0.0) {\n"
++    "    vec3 wp = vec3(dot(p, vec3(u_mx.x, u_my.x, u_mz.x)), 0.0, dot(p, vec3(u_mx.z, u_my.z, u_mz.z))) + u_eye;\n"
++    "    vec2 g = vec2(sin(wp.x * 0.011 + u_w.y * 1.7) + 0.6 * sin(wp.z * 0.023 - u_w.y * 2.3), sin(wp.z * 0.013 + u_w.y * 1.3) + 0.6 * sin(wp.x * 0.019 + u_w.y * 2.9));\n"
++    "    nr = normalize(n + (u_mx * g.x + u_mz * g.y) * (0.035 * water));\n"
++    "  }\n"
++    "  vec3 r = reflect(v, nr);\n"
++    "  float fres = pow(1.0 - clamp(dot(-v, n), 0.0, 1.0), 2.5);\n"
++    "  float w = fl * mix(u_k.x * gloss * (0.06 + 0.94 * fres), u_w.x * (0.25 + 0.75 * fres), water);\n"
++    "  if (w >= 0.004 && r.z >= 0.02) {\n"
++    "    float t = p.z * 0.012 * (1.0 + jit), t0 = 0.0, hit = 0.0;\n"
++    "    vec2 huv = v_uv;\n"
++    "    for (int i = 0; i < 30; i++) {\n"
++    "      vec3 s = p + r * t;\n"
++    "      vec2 uv = 0.5 + s.xy / s.z * u_f;\n"
++    "      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;\n"
++    "      float qs = Q(uv);\n"
++    "      if (qs > 0.0) {\n"
++    "        float dz = s.z - 16.0 / qs;\n"
++    "        if (dz > 0.0 && dz < max(s.z * 0.05, (t - t0) * 1.5)) {\n"
++    "          float a = t0, b = t;\n"
++    "          for (int k = 0; k < 5; k++) {\n"
++    "            float m = 0.5 * (a + b); vec3 sm = p + r * m; vec2 um = 0.5 + sm.xy / sm.z * u_f; float qm = Q(um);\n"
++    "            if (qm > 0.0 && sm.z - 16.0 / qm > 0.0) { b = m; uv = um; } else a = m;\n"
++    "          }\n"
++    "          huv = uv; hit = 1.0; break;\n"
++    "        }\n"
++    "      }\n"
++    "      t0 = t; t *= 1.22;\n"
++    "    }\n"
++    "    if (hit > 0.0) {\n"
++    "      vec2 e = min(huv, 1.0 - huv);\n"
++    "      float fade = smoothstep(0.0, 0.08, min(e.x, e.y)) * (1.0 - smoothstep(0.7, 1.0, t / (p.z * 6.0)));\n"
++    "      rgb = mix(rgb, textureLod(u_col, huv, 0.0).rgb, clamp(w * fade, 0.0, 1.0));\n"
++    "    }\n"
++    "  }\n"
++    /* Haze: far things sink toward the sky's colour where the top of the
++     * picture shows sky (no depth there), toward the dark where it does not. */
++    "  if (u_fx.w > 0.0) {\n"
++    "    vec3 sky = vec3(0.0); float ns = 0.0;\n"
++    "    for (int i = 0; i < 6; i++) { vec2 su = vec2(0.08 + 0.168 * float(i), 0.04); if (Q(su) <= 0.0) { sky += textureLod(u_col, su, 0.0).rgb; ns += 1.0; } }\n"
++    "    vec3 fc = ns > 2.5 ? sky / ns : vec3(0.02, 0.022, 0.03);\n"
++    "    rgb = mix(rgb, fc, u_fx.w * 0.55 * (1.0 - exp(-p.z / 26000.0)));\n"
++    "  }\n"
++    /* Halos: the air between the eye and the surface, lit by each light it
++     * passes (the whole ray's share in closed form). */
++    "  if (u_fx.y > 0.0) {\n"
++    "    vec3 air = vec3(0.0);\n"
++    "    for (int i = 0; i < u_nl; i++) {\n"
++    "      vec4 lp = u_l[i * 2];\n"
++    "      float b = dot(v, lp.xyz);\n"
++    "      float h = sqrt(max(dot(lp.xyz, lp.xyz) - b * b, 1.0));\n"
++    "      float rr = lp.w * 0.5;\n"
++    "      if (h >= rr) continue;\n"
++    "      float k = 1.0 - h / rr; k *= k;\n"
++    "      float te = min(pl, b + rr), ts = max(0.0, b - rr);\n"
++    "      if (te <= ts) continue;\n"
++    "      air += u_l[i * 2 + 1].rgb * (k * (atan((te - b) / h) - atan((ts - b) / h)) * rr / h * 0.0055);\n"
++    "    }\n"
++    "    rgb += min(air, vec3(0.32)) * u_fx.y;\n"
++    "  }\n"
++    "  frag = vec4(clamp(rgb, 0.0, 1.0), c.a);\n"
 +    "}\n";
 +
 +static GLuint s_ssr_prog = 0, s_ssr_ctex = 0, s_ssr_cfbo = 0;
 +static int s_ssr_w = 0, s_ssr_h = 0;
 +static GLint s_ssr_uCol = -1, s_ssr_uDepth = -1, s_ssr_uPx = -1, s_ssr_uF = -1, s_ssr_uUp = -1, s_ssr_uK = -1;
++static GLint s_ssr_uFx = -1, s_ssr_uW = -1, s_ssr_uMx = -1, s_ssr_uMy = -1, s_ssr_uMz = -1, s_ssr_uEye = -1, s_ssr_uNl = -1, s_ssr_uL = -1;
 +static uint64_t s_ssr_draws = 0;
-+extern int g_psx_reflect, g_psx_view_up[3];   /* the title, live (shadow_mesh.c) */
-+static int ssr_mode(void) {
++extern int g_psx_reflect, g_psx_view_up[3], g_psx_view[9], g_psx_eye[3], g_psx_fx[8];   /* the title, live (shadow_mesh.c) */
++/* The other effects of this pass: [0] specular glints (PSX_SPECULAR), [1]
++ * light halos (PSX_HALOS), [2] contact shadows (PSX_CONTACT_SHADOWS), [3]
++ * haze (PSX_HAZE), [4] water (PSX_WATER). On when unset, haze excepted. */
++static float ssr_fx(int i) {
++    static const char *const names[5] = { "PSX_SPECULAR", "PSX_HALOS", "PSX_CONTACT_SHADOWS", "PSX_HAZE", "PSX_WATER" };
++    static int v[5] = { -1, -1, -1, -1, -1 };
++    const int live = __atomic_load_n(&g_psx_fx[i], __ATOMIC_RELAXED);
++    if (live >= 0) return (float)live;
++    if (v[i] < 0) { const char *e = getenv(names[i]); v[i] = e ? !(!strcmp(e, "off") || e[0] == '0') : i != 3; }
++    return (float)v[i];
++}
++static int ssr_reflect(void) {
 +    static int v = -1;
 +    const int live = __atomic_load_n(&g_psx_reflect, __ATOMIC_RELAXED);
 +    if (live >= 0) return live;
@@ -8788,7 +8989,9 @@ index 0000000..8cc9db9
 +}
 +static void ssr_apply(int slot, int y) {
 +    static int broken = 0;
-+    if (!ssr_mode() || broken || !band_vao() || !s_rp_fbo[slot] || !s_rp_tex[slot]) return;
++    const float fx[5] = { ssr_fx(0), ssr_fx(1), ssr_fx(2), ssr_fx(3), ssr_fx(4) };
++    const int refl = ssr_reflect();
++    if ((!refl && fx[0] + fx[1] + fx[2] + fx[3] + fx[4] == 0.f) || broken || !band_vao() || !s_rp_fbo[slot] || !s_rp_tex[slot]) return;
 +    float up[3] = { (float)__atomic_load_n(&g_psx_view_up[0], __ATOMIC_RELAXED) / 10000.f,
 +                          (float)__atomic_load_n(&g_psx_view_up[1], __ATOMIC_RELAXED) / 10000.f,
 +                          (float)__atomic_load_n(&g_psx_view_up[2], __ATOMIC_RELAXED) / 10000.f };
@@ -8812,6 +9015,10 @@ index 0000000..8cc9db9
 +        s_ssr_uF = p_glGetUniformLocation(s_ssr_prog, "u_f");
 +        s_ssr_uUp = p_glGetUniformLocation(s_ssr_prog, "u_up");
 +        s_ssr_uK = p_glGetUniformLocation(s_ssr_prog, "u_k");
++        s_ssr_uFx = p_glGetUniformLocation(s_ssr_prog, "u_fx"); s_ssr_uW = p_glGetUniformLocation(s_ssr_prog, "u_w");
++        s_ssr_uMx = p_glGetUniformLocation(s_ssr_prog, "u_mx"); s_ssr_uMy = p_glGetUniformLocation(s_ssr_prog, "u_my");
++        s_ssr_uMz = p_glGetUniformLocation(s_ssr_prog, "u_mz"); s_ssr_uEye = p_glGetUniformLocation(s_ssr_prog, "u_eye");
++        s_ssr_uNl = p_glGetUniformLocation(s_ssr_prog, "u_nl"); s_ssr_uL = p_glGetUniformLocation(s_ssr_prog, "u_l[0]");
 +    }
 +    if (!ao_depth_target(W, H) || !ssr_color_target(W, H)) { broken = 1; return; }
 +    static float strength = -1.f;
@@ -8855,7 +9062,35 @@ index 0000000..8cc9db9
 +    p_glUniform3f(s_ssr_uUp, up[0], up[1], up[2]);
 +    static float dbg = -1.f;
 +    if (dbg < 0.f) { dbg = ao_env("PSX_REFLECTIONS_DEBUG", 0.f, 0.f, 3.f); fprintf(stderr, "[reflections] first band %dx%d, up %.3f %.3f %.3f\n", W, H, up[0], up[1], up[2]); }
-+    p_glUniform2f(s_ssr_uK, strength, dbg);
++    p_glUniform2f(s_ssr_uK, refl ? strength : 0.f, dbg);
++    /* The world's axes as the eye sees them: the columns of the title's
++     * view rows (right, down, forward), each row made one long. */
++    float m[9];
++    for (int i = 0; i < 3; i++) {
++        float a = (float)__atomic_load_n(&g_psx_view[3 * i], __ATOMIC_RELAXED), b = (float)__atomic_load_n(&g_psx_view[3 * i + 1], __ATOMIC_RELAXED), c = (float)__atomic_load_n(&g_psx_view[3 * i + 2], __ATOMIC_RELAXED);
++        const float len = sqrtf(a * a + b * b + c * c);
++        if (len < 1e-4f) { a = i == 0; b = i == 1; c = i == 2; } else { a /= len; b /= len; c /= len; }
++        m[3 * i] = a; m[3 * i + 1] = b; m[3 * i + 2] = c;
++    }
++    p_glUniform3f(s_ssr_uMx, m[0], m[3], m[6]);
++    p_glUniform3f(s_ssr_uMy, m[1], m[4], m[7]);
++    p_glUniform3f(s_ssr_uMz, m[2], m[5], m[8]);
++    p_glUniform3f(s_ssr_uEye, (float)(__atomic_load_n(&g_psx_eye[0], __ATOMIC_RELAXED) & 0xFFFF), 0.f, (float)(__atomic_load_n(&g_psx_eye[2], __ATOMIC_RELAXED) & 0xFFFF));
++    p_glUniform4f(s_ssr_uFx, fx[0], fx[1], fx[2], fx[3]);
++    p_glUniform4f(s_ssr_uW, fx[4] * 0.8f, (float)(SDL_GetTicks() % 600000u) / 1000.f, 0.f, 0.f);
++    /* This image's lights (eye-relative, in the world's axes) before the eye. */
++    float lv[GL_MAX_LIGHTS * 8];
++    const int nl = s_light_n < 0 ? 0 : s_light_n > GL_MAX_LIGHTS ? GL_MAX_LIGHTS : s_light_n;
++    for (int i = 0; i < nl; i++) {
++        const float *l = &s_light_data[i * 8];
++        lv[i * 8 + 0] = m[0] * l[0] + m[1] * l[1] + m[2] * l[2];
++        lv[i * 8 + 1] = m[3] * l[0] + m[4] * l[1] + m[5] * l[2];
++        lv[i * 8 + 2] = m[6] * l[0] + m[7] * l[1] + m[8] * l[2];
++        lv[i * 8 + 3] = l[3];
++        lv[i * 8 + 4] = l[4]; lv[i * 8 + 5] = l[5]; lv[i * 8 + 6] = l[6]; lv[i * 8 + 7] = 0.f;
++    }
++    p_glUniform1i(s_ssr_uNl, nl);
++    if (nl > 0) p_glUniform4fv(s_ssr_uL, nl * 2, lv);
 +    gs_bind_vao(band_vao());
 +    glDrawArrays(GL_TRIANGLES, 0, 3);
 +    gs_bind_vao(0);
@@ -8866,6 +9101,15 @@ index 0000000..8cc9db9
 +    p_glActiveTexture((GLenum)active);
 +    gs_bind_fb(PSXGL_DRAW_FRAMEBUFFER, 0);
 +    s_ssr_draws++;
++}
++
++/* Whether a band shown straight from its surface (the original frame rate,
++ * no replay cache in the way) should pass through the cache for these effects. */
++extern int g_psx_bloom_gate;
++static int band_fx_wanted(void) {
++    if (!__atomic_load_n(&g_psx_bloom_gate, __ATOMIC_RELAXED)) return 0;
++    if (!(g_psx_view_up[0] | g_psx_view_up[1] | g_psx_view_up[2])) return 0;
++    return ao_mode() || ssr_reflect() || ssr_fx(0) + ssr_fx(1) + ssr_fx(2) + ssr_fx(3) + ssr_fx(4) > 0.f;
 +}
 diff --git a/runtime/src/gpu_vk_renderer.c b/runtime/src/gpu_vk_renderer.c
 index 96f6dec..a05f6c1 100644
@@ -9365,10 +9609,10 @@ index 5e3df6b..4a088f8 100644
              SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
              SDL_GL_MakeCurrent(main_win, main_ctx);   /* share with the emulation context */
 diff --git a/runtime/src/shadow_mesh.c b/runtime/src/shadow_mesh.c
-index 1ba6e57..ca0cccf 100644
+index 1ba6e57..3878af7 100644
 --- a/runtime/src/shadow_mesh.c
 +++ b/runtime/src/shadow_mesh.c
-@@ -69,6 +69,30 @@ int g_psx_shadow_edges = 1;
+@@ -69,6 +69,35 @@ int g_psx_shadow_edges = 1;
  int g_psx_light_budget = 0;
  void psx_mod_gpu_set_light_budget(int on) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_light_budget, on ? 1 : 0, __ATOMIC_RELAXED); }
  void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
@@ -9380,17 +9624,22 @@ index 1ba6e57..ca0cccf 100644
 +int g_psx_post[3] = { -1, -1, -1 };
 +int g_psx_bloom = -1;   /* what 4: bloom, 0 off .. 3 strong (PSX_BLOOM) */
 +int g_psx_reflect = -1;      /* what 9: reflections on floors, 0 off, 1 on (PSX_REFLECTIONS) */
++int g_psx_view[9], g_psx_eye[3];   /* what 10..18: the view rows; 19..21: the eye in the world */
++int g_psx_fx[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };   /* what 30..37: gpu_ssr.inc's other effects */
 +int g_psx_view_up[3];       /* what 6..8: up as the eye sees it, times 10000; all 0: no level in play */
 +int g_psx_bloom_gate = 1;   /* what 5: 0 while the title shows a menu in the game's own picture */
 +void psx_mod_gpu_set_post(int what, int value) {
 +    /* What the image being drawn says about itself comes from whichever
 +     * thread draws it, and every thread says nearly the same. */
++    if (what >= 10 && what <= 18) { __atomic_store_n(&g_psx_view[what - 10], value, __ATOMIC_RELAXED); return; }
++    if (what >= 19 && what <= 21) { __atomic_store_n(&g_psx_eye[what - 19], value, __ATOMIC_RELAXED); return; }
 +    if (what >= 6 && what <= 8) { __atomic_store_n(&g_psx_view_up[what - 6], value, __ATOMIC_RELAXED); return; }
 +    if (what == 5) { __atomic_store_n(&g_psx_bloom_gate, value ? 1 : 0, __ATOMIC_RELAXED); return; }
 +    /* A worker thread shares this table and carries older settings; a forked
 +     * worker (PSX_RW_BACKEND=fork) has a table of its own to bring up to date. */
 +    if (psx_rl_worker == PSX_RL_THREAD) return;
 +    if (what == 3) { gr_set_texture_filter(value == 3 ? 3 : value == 2 ? 2 : value ? 1 : 0); return; }
++    if (what >= 30 && what <= 37) { __atomic_store_n(&g_psx_fx[what - 30], value < 0 ? 0 : value > 3 ? 3 : value, __ATOMIC_RELAXED); return; }
 +    if (what == 9) { __atomic_store_n(&g_psx_reflect, value ? 1 : 0, __ATOMIC_RELAXED); return; }
 +    if (what == 4) { __atomic_store_n(&g_psx_bloom, value < 0 ? 0 : value > 3 ? 3 : value, __ATOMIC_RELAXED); return; }
 +    if (what < 0 || what > 2) return;
@@ -9400,10 +9649,10 @@ index 1ba6e57..ca0cccf 100644
  /* ---- D23O part 2: shadow classes, one table for every renderer instance ----
   * D41F2 classified each (light, receiving triangle) pair as wholly lit, wholly
 diff --git a/runtime/src/spu.c b/runtime/src/spu.c
-index b649bb7..f4eeb0b 100644
+index b649bb7..d0ce98a 100644
 --- a/runtime/src/spu.c
 +++ b/runtime/src/spu.c
-@@ -127,6 +127,83 @@ static inline void voice_gain_glide(void) {
+@@ -127,6 +127,109 @@ static inline void voice_gain_glide(void) {
      else                       s_voice_gain = (s_voice_gain - target > step) ? s_voice_gain - step : target;
  }
  
@@ -9430,6 +9679,32 @@ index b649bb7..f4eeb0b 100644
 +static int   rr_comb_pos[2][RR_COMBS], rr_ap_pos[2][RR_APS];
 +static float rr_dry_lp[2];
 +static int   rr_used = 0, rr_quiet = 0;
++/* ---- HD sound (title hook) ------------------------------------------------
++ * The hardware's 4-tap Gaussian between decoded samples rolls the highs off
++ * (a sample played at its own rate loses about 6 dB near the top). With this
++ * on a voice takes a Catmull-Rom curve through the same four samples, at the
++ * same delay: the highs a sample holds come through. Everything after it
++ * (envelope, volumes, reverb, disc audio) is untouched. PSX_HD_AUDIO=on at
++ * launch; -1 here leaves the launch value. */
++static int g_spu_hd = -1;
++void spu_set_hd(int on) { g_spu_hd = on ? 1 : 0; }
++static inline int16_t spu_cubic_interpolate(const int16_t previous[3], const int16_t samples[28],
++                                            int sample_index, uint32_t phase) {
++    int32_t s[4];
++    for (int tap = 0; tap < 4; ++tap) {
++        const int offset = sample_index - 3 + tap;
++        s[tap] = offset >= 0 ? samples[offset] : previous[3 + offset];
++    }
++    const int32_t t = (int32_t)(phase & 0xFFFu);   /* 0..4095 between s[1] and s[2] */
++    const float f = (float)t * (1.0f / 4096.0f);
++    const float a0 = -0.5f * s[0] + 1.5f * s[1] - 1.5f * s[2] + 0.5f * s[3];
++    const float a1 = (float)s[0] - 2.5f * s[1] + 2.0f * s[2] - 0.5f * s[3];
++    const float a2 = -0.5f * s[0] + 0.5f * s[2];
++    float r = ((a0 * f + a1) * f + a2) * f + (float)s[1];
++    if (r > 32767.f) r = 32767.f; else if (r < -32768.f) r = -32768.f;
++    return (int16_t)r;
++}
++
 +void spu_set_room_reverb(float wet, float feedback, float damp, float muffle) {
 +    if (psx_rl_worker) return;   /* a redraw never changes the sound */
 +    s_rr_t_wet = wet < 0.0f ? 0.0f : wet > 1.0f ? 1.0f : wet;
@@ -9487,7 +9762,25 @@ index b649bb7..f4eeb0b 100644
  static uint16_t noise_lfsr;   /* self-seeds from 0 via the xor-1 parity term */
  static int32_t  noise_timer;
  
-@@ -1159,6 +1236,7 @@ void spu_render(int16_t* out_stereo, int frames) {
+@@ -908,12 +1011,16 @@ static int16_t voice_next_sample(int idx) {
+      * decoding/address advance, ENDX latching, pitch stepping, the ADSR
+      * envelope and the volume stages — behaves exactly as for ADPCM. */
+     int16_t raw_s;
++    static int hd_env = -1;
++    if (hd_env < 0) { const char *e = getenv("PSX_HD_AUDIO"); hd_env = e && !strcmp(e, "on"); }
++    const int hd = g_spu_hd >= 0 ? g_spu_hd : hd_env;
+     uint32_t non_mask = (uint32_t)spu_regs[reg_index(0x1F801D94u)]
+                       | ((uint32_t)spu_regs[reg_index(0x1F801D96u)] << 16);
+     if (non_mask & (1u << idx)) {
+         raw_s = (int16_t)noise_lfsr;
+     } else {
+-        raw_s = spu_gaussian_interpolate(v->previous_samples,
++        raw_s = hd ? spu_cubic_interpolate(v->previous_samples, v->samples, v->sample_idx, v->phase)
++                   : spu_gaussian_interpolate(v->previous_samples,
+                                          v->samples,
+                                          v->sample_idx,
+                                          v->phase);
+@@ -1159,6 +1266,7 @@ void spu_render(int16_t* out_stereo, int frames) {
                  mix_r += wet_r;
              }
  
@@ -9495,7 +9788,7 @@ index b649bb7..f4eeb0b 100644
              mix_l = clamp16(mix_l);
              mix_r = clamp16(mix_r);
              mix_l = ((int32_t)mix_l * main_l) >> 15;
-@@ -1270,6 +1348,7 @@ void spu_render(int16_t* out_stereo, int frames) {
+@@ -1270,6 +1378,7 @@ void spu_render(int16_t* out_stereo, int frames) {
                  rev_send_l = (int32_t)(((int64_t)rev_send_l * s_voice_gain) >> 16);
                  rev_send_r = (int32_t)(((int64_t)rev_send_r * s_voice_gain) >> 16);
              }

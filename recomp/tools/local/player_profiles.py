@@ -174,12 +174,16 @@ MODEL_SHADOWS_MODES = ('on', 'round', 'off')
 GLOWS_MODES = ('on', 'off')
 # Picture passes of the hardware renderer (OPTIONS > DISPLAY, live). Additive:
 # validate_controls fills a profile that lacks them, so no schema step.
-PICTURE_MODES = {'room_echo': ('on', 'off'), 'antialiasing': ('off', 'fxaa'), 'ambient_occlusion': ('off', 'on'),
-                 'crt_filter': ('off', 'flat', 'curved'), 'bloom': ('off', 'soft', 'normal', 'strong'), 'reflections': ('off', 'on'), 'texture_filter': ('nearest', 'double', 'sharp', 'smooth')}
+PICTURE_MODES = {'room_echo': ('on', 'off'), 'hd_sound': ('on', 'off'), 'antialiasing': ('off', 'fxaa'), 'ambient_occlusion': ('off', 'on'),
+                 'crt_filter': ('off', 'flat', 'curved'), 'bloom': ('off', 'soft', 'normal', 'strong'), 'reflections': ('off', 'on'), 'specular': ('off', 'on'), 'halos': ('off', 'on'), 'contact_shadows': ('off', 'on'), 'haze': ('off', 'on'), 'water_reflections': ('off', 'on'), 'motion_blur': ('off', 'on'), 'color': ('off', 'vivid', 'film', 'bright'), 'texture_filter': ('nearest', 'double', 'sharp', 'smooth')}
 PICTURE_DEFAULTS = {key: modes[0] for key, modes in PICTURE_MODES.items()}
 PICTURE_DEFAULTS['bloom'] = 'strong'
 PICTURE_DEFAULTS['reflections'] = 'on'
-PICTURE_ENV = {'room_echo': 'DNTTK_ROOM_REVERB', 'antialiasing': 'PSX_AA', 'ambient_occlusion': 'PSX_AO', 'crt_filter': 'PSX_CRT', 'bloom': 'PSX_BLOOM', 'reflections': 'PSX_REFLECTIONS', 'texture_filter': 'PSX_TEXTURE_FILTER'}
+PICTURE_DEFAULTS['specular'] = 'on'
+PICTURE_DEFAULTS['halos'] = 'on'
+PICTURE_DEFAULTS['contact_shadows'] = 'on'
+PICTURE_DEFAULTS['water_reflections'] = 'on'
+PICTURE_ENV = {'room_echo': 'DNTTK_ROOM_REVERB', 'hd_sound': 'PSX_HD_AUDIO', 'antialiasing': 'PSX_AA', 'ambient_occlusion': 'PSX_AO', 'crt_filter': 'PSX_CRT', 'bloom': 'PSX_BLOOM', 'reflections': 'PSX_REFLECTIONS', 'specular': 'PSX_SPECULAR', 'halos': 'PSX_HALOS', 'contact_shadows': 'PSX_CONTACT_SHADOWS', 'haze': 'PSX_HAZE', 'water_reflections': 'PSX_WATER', 'motion_blur': 'PSX_MOTION_BLUR', 'color': 'PSX_COLOR', 'texture_filter': 'PSX_TEXTURE_FILTER'}
 # D23X OPTIONS > DISPLAY (Modernized only; Vanilla keeps the driver vsync):
 # VSYNC. on (the default) holds the original presentation to the display's
 # refresh; off presents without waiting for it (about 10 ms less input lag at

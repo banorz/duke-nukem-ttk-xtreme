@@ -757,6 +757,9 @@ static void lights_upload(bool valid,const double m[9],const double eye[3]) {
     // None here is the bake's own inactive state: no channel lamps, gain 1.
     static const float no_eye[3]={0,0,0};
     psx_mod_gpu_set_light_budget(light_budget_on() ? 1 : 0);   // D41AD
+    // Xtreme: bloom only over the level in play, never over a menu or a
+    // briefing that the game draws into its own picture.
+    psx_mod_gpu_set_post(5,valid && gameplay_context() ? 1 : 0);
     if(!valid || !lights_enabled()) {psx_mod_gpu_set_shadows(nullptr,0);psx_mod_gpu_set_lights(nullptr,0,1.0f);psx_mod_gpu_set_lamp_levels(no_eye,1.0f,nullptr,0);near_clip_glow_sources(nullptr,0);return;}
     for(int i=0;i<3;++i) shadow_probe_eye[i]=eye[i];   // D41F developer probe
     PSXModLight l[PSX_MOD_MAX_LIGHTS];

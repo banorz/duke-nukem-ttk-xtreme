@@ -7400,7 +7400,7 @@ index 0000000..eb18991
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec, dev_idle};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 21c96c9..7612de4 100644
+index 21c96c9..246644f 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -1,5 +1,6 @@
@@ -7785,15 +7785,16 @@ index 21c96c9..7612de4 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10427,6 +10593,7 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10593,8 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
 +            pp_antialias(ww, wh);         /* the picture alone, before anything is laid over it */
++            pp_bloom(ww, wh);
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10542,6 +10709,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10710,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);
@@ -7803,10 +7804,10 @@ index 21c96c9..7612de4 100644
              {
 diff --git a/runtime/src/gpu_post.inc b/runtime/src/gpu_post.inc
 new file mode 100644
-index 0000000..1f4158f
+index 0000000..21dec7b
 --- /dev/null
 +++ b/runtime/src/gpu_post.inc
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,344 @@
 +/* Post-processing of the presented picture, included by gpu_gl_renderer.c
 + * just before gl_swap_with_osd. Both passes work on a copy of the window, so
 + * they apply to every present path (VRAM, wide, redraw cache, movies) and to
@@ -8028,6 +8029,128 @@ index 0000000..1f4158f
 +    p_glUniform4f(s_pp_crt_uK, n, mode == 2 ? 0.02f : 0.f, mask, scan);
 +    pp_draw(ww, wh);
 +    s_pp_crt_draws++;
++}
++
++/* PSX_BLOOM=soft|normal|strong (or 1..3): light spills around the bright parts
++ * of the game's picture (neon, fire, muzzle flashes), before the overlays are
++ * drawn. The bright parts are taken at about 270 rows whatever the window's
++ * size, blurred there twice, and added back over the picture.
++ *   PSX_BLOOM_THRESHOLD  brightness where the glow begins, 0..100 (default 58). */
++static const char *PP_BLOOM_DOWN_FS =
++    "#version 330\n"
++    "in vec2 v_uv; uniform sampler2D u_tex; uniform vec4 u_k; out vec4 frag;\n"   /* source texel x, y; threshold; knee */
++    "void main(){\n"
++    "  vec3 sum = vec3(0.0);\n"
++    "  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) {\n"
++    "    vec3 c = textureLod(u_tex, v_uv + (vec2(float(i), float(j)) * 2.0 - 3.0) * u_k.xy, 0.0).rgb;\n"
++    "    float m = max(c.r, max(c.g, c.b));\n"
++    "    sum += c * smoothstep(u_k.z, u_k.z + u_k.w, m);\n"
++    "  }\n"
++    "  frag = vec4(sum / 16.0, 1.0);\n"
++    "}\n";
++static const char *PP_BLOOM_BLUR_FS =
++    "#version 330\n"
++    "in vec2 v_uv; uniform sampler2D u_tex; uniform vec4 u_k; out vec4 frag;\n"   /* step x, y; gain */
++    "void main(){\n"
++    "  vec3 c = textureLod(u_tex, v_uv, 0.0).rgb * 0.2270270;\n"
++    "  c += (textureLod(u_tex, v_uv + u_k.xy * 1.3846154, 0.0).rgb + textureLod(u_tex, v_uv - u_k.xy * 1.3846154, 0.0).rgb) * 0.3162162;\n"
++    "  c += (textureLod(u_tex, v_uv + u_k.xy * 3.2307692, 0.0).rgb + textureLod(u_tex, v_uv - u_k.xy * 3.2307692, 0.0).rgb) * 0.0702703;\n"
++    "  frag = vec4(c * u_k.z, 1.0);\n"
++    "}\n";
++static GLuint s_pp_bl_tex[2], s_pp_bl_fbo[2], s_pp_bl_down = 0, s_pp_bl_blur = 0;
++static int s_pp_bl_w = 0, s_pp_bl_h = 0;
++static GLint s_pp_bl_dTex = -1, s_pp_bl_dK = -1, s_pp_bl_bTex = -1, s_pp_bl_bK = -1;
++static uint64_t s_pp_bloom_draws = 0;
++extern int g_psx_bloom, g_psx_bloom_gate;   /* the title's menu, live (shadow_mesh.c) */
++static int pp_bloom_mode(void) {
++    static int v = -1;
++    if (!__atomic_load_n(&g_psx_bloom_gate, __ATOMIC_RELAXED)) return 0;
++    const int live = __atomic_load_n(&g_psx_bloom, __ATOMIC_RELAXED);
++    if (live >= 0) return live;
++    if (v < 0) { const char *e = getenv("PSX_BLOOM"); v = !e ? 0 : (!strcmp(e, "strong") || e[0] == '3') ? 3 : (!strcmp(e, "normal") || e[0] == '2') ? 2 : (!strcmp(e, "soft") || e[0] == '1') ? 1 : 0; }
++    return v;
++}
++static int pp_bloom_targets(int w, int h) {
++    if (s_pp_bl_tex[0] && s_pp_bl_w == w && s_pp_bl_h == h) return 1;
++    for (int i = 0; i < 2; i++) {
++        if (s_pp_bl_fbo[i]) { gs_delete_fbs(1, &s_pp_bl_fbo[i]); s_pp_bl_fbo[i] = 0; }
++        if (s_pp_bl_tex[i]) { glDeleteTextures(1, &s_pp_bl_tex[i]); s_pp_bl_tex[i] = 0; }
++    }
++    for (int i = 0; i < 2; i++) {
++        s_pp_bl_tex[i] = make_tex(GL_RGBA8, w, h, GL_RGBA, GL_UNSIGNED_BYTE);
++        if (!s_pp_bl_tex[i]) return 0;
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* CLAMP_TO_EDGE */);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
++        p_glGenFramebuffers(1, &s_pp_bl_fbo[i]);
++        gs_bind_fb(PSXGL_FRAMEBUFFER, s_pp_bl_fbo[i]);
++        p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_pp_bl_tex[i], 0);
++        const GLenum st = p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER);
++        gs_bind_fb(PSXGL_FRAMEBUFFER, 0);
++        if (st != PSXGL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "[post] the bloom target is incomplete (0x%x); bloom is off\n", (unsigned)st); return 0; }
++    }
++    s_pp_bl_w = w; s_pp_bl_h = h;
++    return 1;
++}
++static void pp_bloom_pass(GLuint prog, GLuint src, GLuint dst_fbo, int w, int h) {
++    gs_bind_fb(PSXGL_FRAMEBUFFER, dst_fbo);
++    glViewport(0, 0, w, h);
++    glBindTexture(GL_TEXTURE_2D, src);
++    gs_use_prog(prog);
++    gs_bind_vao(s_present_vao);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    gs_bind_vao(0);
++}
++static void pp_bloom(int ww, int wh) {
++    static int broken = 0;
++    const int mode = pp_bloom_mode();
++    if (!mode || broken || !s_present_vao || wh < 64 || ww < 64) return;
++    if (!s_pp_bl_down) {
++        s_pp_bl_down = build_program(PP_VS, PP_BLOOM_DOWN_FS);
++        s_pp_bl_blur = build_program(PP_VS, PP_BLOOM_BLUR_FS);
++        if (!s_pp_bl_down || !s_pp_bl_blur) { broken = 1; fprintf(stderr, "[post] the bloom shaders did not build; bloom is off\n"); return; }
++        s_pp_bl_dTex = p_glGetUniformLocation(s_pp_bl_down, "u_tex"); s_pp_bl_dK = p_glGetUniformLocation(s_pp_bl_down, "u_k");
++        s_pp_bl_bTex = p_glGetUniformLocation(s_pp_bl_blur, "u_tex"); s_pp_bl_bK = p_glGetUniformLocation(s_pp_bl_blur, "u_k");
++    }
++    const int bh = 270, bw = (int)((int64_t)ww * bh / wh) < 16 ? 16 : (int)((int64_t)ww * bh / wh);
++    if (!pp_bloom_targets(bw, bh)) { broken = 1; return; }
++    static float threshold = -1.f;
++    if (threshold < 0.f) threshold = pp_env_float("PSX_BLOOM_THRESHOLD", 58.f, 0.f, 100.f) / 100.f;
++    if (!pp_grab(ww, wh)) return;
++    GLint src_rgb = GL_ONE, dst_rgb = GL_ZERO, src_a = GL_ONE, dst_a = GL_ZERO;
++    glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb); glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
++    glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a); glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
++    gs_disable(GL_SCISSOR_TEST); gs_disable(GL_STENCIL_TEST); gs_disable(GL_DEPTH_TEST); gs_disable(GL_BLEND);
++    p_glActiveTexture(PSXGL_TEXTURE0);
++    /* The bright parts, small: each of the 16 taps averages a block of the window. */
++    gs_use_prog(s_pp_bl_down);
++    p_glUniform1i(s_pp_bl_dTex, 0);
++    p_glUniform4f(s_pp_bl_dK, 0.25f / (float)bw, 0.25f / (float)bh, threshold, 0.30f);
++    pp_bloom_pass(s_pp_bl_down, s_pp_tex, s_pp_bl_fbo[0], bw, bh);
++    /* A narrow blur and a wide one, each across then down. */
++    gs_use_prog(s_pp_bl_blur);
++    p_glUniform1i(s_pp_bl_bTex, 0);
++    static const float reach[2] = { 1.0f, 2.6f };
++    for (int i = 0; i < 2; i++) {
++        p_glUniform4f(s_pp_bl_bK, reach[i] / (float)bw, 0.f, 1.f, 0.f);
++        pp_bloom_pass(s_pp_bl_blur, s_pp_bl_tex[0], s_pp_bl_fbo[1], bw, bh);
++        p_glUniform4f(s_pp_bl_bK, 0.f, reach[i] / (float)bh, 1.f, 0.f);
++        pp_bloom_pass(s_pp_bl_blur, s_pp_bl_tex[1], s_pp_bl_fbo[0], bw, bh);
++    }
++    /* Added over the window. */
++    static const float gain[4] = { 0.f, 0.45f, 0.8f, 1.25f };
++    gs_enable(GL_BLEND);
++    p_glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
++    if (p_glBlendEquationSeparate) p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
++    p_glUniform4f(s_pp_bl_bK, 0.f, 0.f, gain[mode], 0.f);
++    pp_bloom_pass(s_pp_bl_blur, s_pp_bl_tex[0], 0, ww, wh);
++    gs_use_prog(0);
++    glBindTexture(GL_TEXTURE_2D, 0);
++    p_glBlendFuncSeparate((GLenum)src_rgb, (GLenum)dst_rgb, (GLenum)src_a, (GLenum)dst_a);
++    gs_disable(GL_BLEND);
++    gs_window();
++    s_pp_bloom_draws++;
 +}
 diff --git a/runtime/src/gpu_probe.c b/runtime/src/gpu_probe.c
 index aa02640..13c0f91 100644
@@ -9022,10 +9145,10 @@ index 5e3df6b..4a088f8 100644
              SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
              SDL_GL_MakeCurrent(main_win, main_ctx);   /* share with the emulation context */
 diff --git a/runtime/src/shadow_mesh.c b/runtime/src/shadow_mesh.c
-index 1ba6e57..7e9322b 100644
+index 1ba6e57..06ca611 100644
 --- a/runtime/src/shadow_mesh.c
 +++ b/runtime/src/shadow_mesh.c
-@@ -69,6 +69,20 @@ int g_psx_shadow_edges = 1;
+@@ -69,6 +69,24 @@ int g_psx_shadow_edges = 1;
  int g_psx_light_budget = 0;
  void psx_mod_gpu_set_light_budget(int on) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_light_budget, on ? 1 : 0, __ATOMIC_RELAXED); }
  void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
@@ -9035,11 +9158,15 @@ index 1ba6e57..7e9322b 100644
 + * PSX_AO, PSX_CRT; gpu_post.inc, gpu_ao.inc). */
 +void gr_set_texture_filter(int bilinear);
 +int g_psx_post[3] = { -1, -1, -1 };
++int g_psx_bloom = -1;   /* what 4: bloom, 0 off .. 3 strong (PSX_BLOOM) */
++int g_psx_bloom_gate = 1;   /* what 5: 0 while the title shows a menu in the game's own picture */
 +void psx_mod_gpu_set_post(int what, int value) {
 +    /* A worker thread shares this table and carries older settings; a forked
 +     * worker (PSX_RW_BACKEND=fork) has a table of its own to bring up to date. */
 +    if (psx_rl_worker == PSX_RL_THREAD) return;
 +    if (what == 3) { gr_set_texture_filter(value == 3 ? 3 : value == 2 ? 2 : value ? 1 : 0); return; }
++    if (what == 5) { __atomic_store_n(&g_psx_bloom_gate, value ? 1 : 0, __ATOMIC_RELAXED); return; }
++    if (what == 4) { __atomic_store_n(&g_psx_bloom, value < 0 ? 0 : value > 3 ? 3 : value, __ATOMIC_RELAXED); return; }
 +    if (what < 0 || what > 2) return;
 +    __atomic_store_n(&g_psx_post[what], value < 0 ? 0 : value > 2 ? 2 : value, __ATOMIC_RELAXED);
 +}

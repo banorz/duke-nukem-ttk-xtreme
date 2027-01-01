@@ -529,6 +529,8 @@ std::vector<Screen> make_screens() {
          {{"OFF","off","\"off\""},{"ON","fxaa","\"fxaa\""}},0},
         {"AMBIENT OCCLUSION",Section::Controls,"ambient_occlusion","PSX_AO",true,"SOFT SHADE IN CORNERS AND WHERE THINGS MEET THE GROUND",
          {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
+        {"BLOOM",Section::Controls,"bloom","PSX_BLOOM",true,"LIGHT SPILLS AROUND NEON, FIRE AND MUZZLE FLASHES",
+         {{"OFF","off","\"off\""},{"SOFT","soft","\"soft\""},{"NORMAL","normal","\"normal\""},{"STRONG","strong","\"strong\""}},0},
         {"CRT FILTER",Section::Controls,"crt_filter","PSX_CRT",true,"THE SCAN LINES AND PHOSPHOR STRIPES OF A 1998 TELEVISION",
          {{"OFF","off","\"off\""},{"FLAT","flat","\"flat\""},{"CURVED","curved","\"curved\""}},0},
         {"TEXTURE FILTER",Section::Controls,"texture_filter","PSX_TEXTURE_FILTER",true,"DOUBLE: THE PIXELS, TWICE AS FINE. SHARP: CLEAN EDGES. SMOOTH: BLURRED",
@@ -2560,6 +2562,7 @@ void apply_live(const Row& r,int v) {
     if(key=="world_renderer" && !world_renderer_request(!std::strcmp(value,"classic"))) return;
     if(key=="antialiasing") psx_mod_gpu_set_post(0,!std::strcmp(value,"fxaa"));
     if(key=="ambient_occlusion") psx_mod_gpu_set_post(1,!std::strcmp(value,"on"));
+    if(key=="bloom") psx_mod_gpu_set_post(4,!std::strcmp(value,"strong") ? 3 : !std::strcmp(value,"normal") ? 2 : !std::strcmp(value,"soft") ? 1 : 0);
     if(key=="crt_filter") psx_mod_gpu_set_post(2,!std::strcmp(value,"curved") ? 2 : !std::strcmp(value,"flat") ? 1 : 0);
     if(key=="texture_filter") psx_mod_gpu_set_post(3,!std::strcmp(value,"double") ? 3 : !std::strcmp(value,"sharp") ? 2 : !std::strcmp(value,"smooth") ? 1 : 0);
     // Until a change ttk_live_env() is plain getenv (an unset variable stays unset).

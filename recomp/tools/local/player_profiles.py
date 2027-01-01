@@ -175,9 +175,9 @@ GLOWS_MODES = ('on', 'off')
 # Picture passes of the hardware renderer (OPTIONS > DISPLAY, live). Additive:
 # validate_controls fills a profile that lacks them, so no schema step.
 PICTURE_MODES = {'room_echo': ('on', 'off'), 'antialiasing': ('off', 'fxaa'), 'ambient_occlusion': ('off', 'on'),
-                 'crt_filter': ('off', 'flat', 'curved'), 'texture_filter': ('nearest', 'double', 'sharp', 'smooth')}
+                 'crt_filter': ('off', 'flat', 'curved'), 'bloom': ('off', 'soft', 'normal', 'strong'), 'texture_filter': ('nearest', 'double', 'sharp', 'smooth')}
 PICTURE_DEFAULTS = {key: modes[0] for key, modes in PICTURE_MODES.items()}
-PICTURE_ENV = {'room_echo': 'DNTTK_ROOM_REVERB', 'antialiasing': 'PSX_AA', 'ambient_occlusion': 'PSX_AO', 'crt_filter': 'PSX_CRT', 'texture_filter': 'PSX_TEXTURE_FILTER'}
+PICTURE_ENV = {'room_echo': 'DNTTK_ROOM_REVERB', 'antialiasing': 'PSX_AA', 'ambient_occlusion': 'PSX_AO', 'crt_filter': 'PSX_CRT', 'bloom': 'PSX_BLOOM', 'texture_filter': 'PSX_TEXTURE_FILTER'}
 # D23X OPTIONS > DISPLAY (Modernized only; Vanilla keeps the driver vsync):
 # VSYNC. on (the default) holds the original presentation to the display's
 # refresh; off presents without waiting for it (about 10 ms less input lag at

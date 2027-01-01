@@ -760,6 +760,9 @@ static void lights_upload(bool valid,const double m[9],const double eye[3]) {
     // Xtreme: bloom only over the level in play, never over a menu or a
     // briefing that the game draws into its own picture.
     psx_mod_gpu_set_post(5,valid && gameplay_context() ? 1 : 0);
+    // Up as the eye sees it, for the floor reflections (the world's -Y
+    // through the view rows right, down, forward); none outside a level.
+    for(int i=0;i<3;++i) psx_mod_gpu_set_post(6+i,valid && m ? (int)std::lround(-m[3*i+1]*10000) : 0);
     if(!valid || !lights_enabled()) {psx_mod_gpu_set_shadows(nullptr,0);psx_mod_gpu_set_lights(nullptr,0,1.0f);psx_mod_gpu_set_lamp_levels(no_eye,1.0f,nullptr,0);near_clip_glow_sources(nullptr,0);return;}
     for(int i=0;i<3;++i) shadow_probe_eye[i]=eye[i];   // D41F developer probe
     PSXModLight l[PSX_MOD_MAX_LIGHTS];

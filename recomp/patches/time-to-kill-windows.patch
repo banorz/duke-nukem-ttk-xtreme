@@ -3704,10 +3704,10 @@ index 3851b80..ee715d7 100644
          const float w[9] = { e[0]->wx, e[0]->wy, e[0]->wz, e[1]->wx, e[1]->wy, e[1]->wz, e[2]->wx, e[2]->wy, e[2]->wz };
 diff --git a/runtime/src/gpu_ao.inc b/runtime/src/gpu_ao.inc
 new file mode 100644
-index 0000000..fe3988a
+index 0000000..52b8f10
 --- /dev/null
 +++ b/runtime/src/gpu_ao.inc
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,204 @@
 +/* Ambient occlusion of the displayed band, included by gpu_gl_renderer.c
 + * before rp_copy_band. Runs right after a frame's band (a redraw's or the
 + * game's own) has been copied into its cache image, on the depth the host
@@ -3821,12 +3821,21 @@ index 0000000..fe3988a
 +    return 1;
 +}
 +
++/* A vertex array of this renderer instance's own for the band passes: the
++ * instances that redraw frames for the higher frame rates have no present
++ * pass, and the bands they make are the ones shown. */
++static GLuint s_band_vao = 0;
++static GLuint band_vao(void) {
++    if (!s_band_vao) p_glGenVertexArrays(1, &s_band_vao);
++    return s_band_vao;
++}
++
 +/* Darkens cache image `slot` (the band whose top row is y) where its depth
 + * shows creases and corners. */
 +static void ao_apply(int slot, int y) {
 +    static int broken = 0;
 +    const int mode = ao_mode();
-+    if (!mode || broken || !s_present_vao || !s_rp_fbo[slot] || !s_rp_tex[slot]) return;
++    if (!mode || broken || !band_vao() || !s_rp_fbo[slot] || !s_rp_tex[slot]) return;
 +    const int S = s_scale > 0 ? s_scale : 1, W = s_rp_w * S, H = s_rp_h * S;
 +    if (W < 16 || H < 16 || y < 0 || y + s_rp_h > VRAM_H) return;
 +    GLuint wide = 0;
@@ -3892,7 +3901,7 @@ index 0000000..fe3988a
 +    const float focal = (float)H * (4.f / 3.f) * 0.5f;
 +    p_glUniform4f(s_ao_uP, radius * focal / 16.f, (float)H * 0.06f, radius / 16.f, 16.f / (0.5f * radius) * 1.6f);
 +    p_glUniform2f(s_ao_uS, strength, mode == 2 ? 1.f : 0.f);
-+    gs_bind_vao(s_present_vao);
++    gs_bind_vao(band_vao());
 +    glDrawArrays(GL_TRIANGLES, 0, 3);
 +    gs_bind_vao(0);
 +    gs_use_prog(0);
@@ -7400,7 +7409,7 @@ index 0000000..eb18991
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec, dev_idle};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 21c96c9..246644f 100644
+index 21c96c9..8d3e550 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -1,5 +1,6 @@
@@ -7596,17 +7605,18 @@ index 21c96c9..246644f 100644
      }
      if (!p_glGenQueries || !p_glBeginQuery || !p_glEndQuery || !p_glGetQueryObjectui64v) return;
      p_glGenQueries(GLPERF_NBUF, s_pf_scene_q);
-@@ -8386,7 +8447,8 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
+@@ -8386,7 +8447,9 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
  /* Copy a displayed-frame rect (native coords) of the current present path into
   * an rp texture. y is the top of the band to copy. */
  static int rp_copy_band_body(int slot, int y);
 -static int rp_copy_band(int slot, int y) { ph_push(6); int r = rp_copy_band_body(slot, y); ph_pop(); return r; }
 +#include "gpu_ao.inc"
-+static int rp_copy_band(int slot, int y) { ph_push(6); int r = rp_copy_band_body(slot, y); if (r) ao_apply(slot, y); ph_pop(); return r; }
++#include "gpu_ssr.inc"
++static int rp_copy_band(int slot, int y) { ph_push(6); int r = rp_copy_band_body(slot, y); if (r) { ssr_apply(slot, y); ao_apply(slot, y); } ph_pop(); return r; }
  static int dev_skip_bits(void) { static int v = -1; if (v < 0) { const char *e = getenv("PSX_GL_DEV_SKIP"); v = e ? atoi(e) : 0; } return v; }
  /* D23V (Time to Kill): a redraw's wide band straight into the cache image:
   * the two margins from the wide surface and the center from the canonical
-@@ -8967,6 +9029,12 @@ static double rp_present_hz(void) {
+@@ -8967,6 +9030,12 @@ static double rp_present_hz(void) {
  static int s_rp_grid_on = -1;
  static uint64_t s_rp_anchor_t = 0;   /* when the blank's time was last measured */
  static int s_rp_blank_old = 0;       /* D24W4: measured before the window was away */
@@ -7619,7 +7629,7 @@ index 21c96c9..246644f 100644
  /* The window is in front again. The display may be driven another way than
   * before (the compositor in between or not), so the next measured blank is
   * taken as it is; a quarter of the way each time needs many of them. Until
-@@ -9069,9 +9137,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9069,9 +9138,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              s_rp_replays++;
          }
      }
@@ -7651,7 +7661,7 @@ index 21c96c9..246644f 100644
      do s_rp_next_deadline += period; while (s_rp_next_deadline <= now);
      /* Time to Kill D17BH: with vsync the panel's refresh and this wall-clock
       * cadence are two clocks. A swap that waited over 1 ms returned at a
-@@ -9083,26 +9173,55 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9083,26 +9174,55 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
       * late present costs only its own refresh, never a chain of waits. */
      s_rp_last_present_t = SDL_GetPerformanceCounter();
      if (s_swap_interval != 0 && s_rp_host_hz >= 1.0) {
@@ -7713,7 +7723,7 @@ index 21c96c9..246644f 100644
              uint64_t step = s_rp_div > 1 ? (uint64_t)s_rp_div : 1u;
              /* Time to Kill D23AG: a fixed rate whose period is a whole number
               * of refreshes (FRAME RATE 60 on a 180 or 120 Hz panel, 90 on
-@@ -9111,7 +9230,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9111,7 +9231,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              const double ratio = s_rp_host_hz / target;
              const double whole = floor(ratio + 0.5);
              if (whole > (double)step && fabs(ratio - whole) <= 0.02 * whole) step = (uint64_t)whole;
@@ -7767,7 +7777,7 @@ index 21c96c9..246644f 100644
          }
      }
      return s_rp_next_deadline;
-@@ -9791,7 +9955,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
+@@ -9791,7 +9956,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
          gs_use_prog(s_ml_prog);
          p_glUniform1i(s_ml_uAtlas, 0);
          p_glUniform1f(s_ml_uShift, 0.5f / (float)S - 1.0f / 64.0f);
@@ -7776,7 +7786,7 @@ index 21c96c9..246644f 100644
          gs_bind_vao(s_ml_vao);
          p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_ml_vbo);
          p_glBufferData(PSXGL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * 3 * 12 * sizeof(float)), verts, PSXGL_STREAM_DRAW);
-@@ -10420,6 +10584,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
+@@ -10420,6 +10585,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
      s_mv_draws++;
  }
  
@@ -7785,7 +7795,7 @@ index 21c96c9..246644f 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10427,6 +10593,8 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10594,8 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
@@ -7794,7 +7804,7 @@ index 21c96c9..246644f 100644
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10542,6 +10710,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10711,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);
@@ -8647,6 +8657,216 @@ index 0000000..63df8c2
 +bool xlate_program_spirv(const std::string &vs_glsl, const std::string &fs_glsl, const std::string &cache_dir, SpvOut &out);
 +
 +#endif
+diff --git a/runtime/src/gpu_ssr.inc b/runtime/src/gpu_ssr.inc
+new file mode 100644
+index 0000000..8cc9db9
+--- /dev/null
++++ b/runtime/src/gpu_ssr.inc
+@@ -0,0 +1,204 @@
++/* Reflections on floors, included by gpu_gl_renderer.c after gpu_ao.inc. Runs
++ * on a frame's band right after it has been copied into its cache image,
++ * before ambient occlusion, on the depth the host triangles left.
++ *
++ *   PSX_REFLECTIONS=on|off   (on when unset)
++ *   PSX_REFLECTIONS_STRENGTH 0..100 (default 32)
++ *
++ * A pixel's place before the eye comes from its depth (d = 1 - 16/z) and its
++ * place in the picture; the surface's facing from its neighbours' places. A
++ * surface that faces up (the title gives the up direction as the eye sees it,
++ * psx_mod_gpu_set_post 6..8) mirrors the eye's ray, and the ray is walked
++ * through the picture until it passes behind something drawn there: that
++ * pixel's colour is the reflection. Only what is in the picture can be
++ * reflected, so a ray that leaves it fades out. Stronger at grazing angles,
++ * and only as far as the floor's own texels look like a surface that shines.
++ *   PSX_REFLECTIONS_DEBUG=1|2|3  developer: facings, upward share, material. */
++static const char *SSR_FS =
++    "#version 330\n"
++    "in vec2 v_uv; uniform sampler2D u_col; uniform sampler2D u_depth; out vec4 frag;\n"
++    "uniform vec2 u_px;\n"    /* one pixel in uv */
++    "uniform vec2 u_f;\n"     /* focal length over the band's width and height */
++    "uniform vec3 u_up;\n"    /* up, as the eye sees it (x right, y down, z ahead) */
++    "uniform vec2 u_k;\n"     /* strength, 0 */
++    "float Q(vec2 uv){ return 1.0 - textureLod(u_depth, uv, 0.0).r; }\n"
++    "vec3 P(vec2 uv, float q){ float z = 16.0 / q; return vec3((uv - 0.5) / u_f * z, z); }\n"
++    "void main(){\n"
++    "  vec4 c = textureLod(u_col, v_uv, 0.0);\n"
++    "  frag = c;\n"
++    "  float q = Q(v_uv);\n"
++    "  if (u_k.y > 0.5 && q <= 0.0) { frag = vec4(1.0, 0.0, 1.0, c.a); return; }\n"
++    "  if (q <= 0.0) return;\n"
++    "  vec2 ox = vec2(u_px.x, 0.0), oy = vec2(0.0, u_px.y);\n"
++    "  float qa = Q(v_uv + ox), qb = Q(v_uv - ox), qc = Q(v_uv + oy), qd = Q(v_uv - oy);\n"
++    "  if (min(min(qa, qb), min(qc, qd)) <= 0.0) return;\n"
++    "  vec3 p = P(v_uv, q);\n"
++    "  vec3 dx = abs(qa - q) < abs(q - qb) ? P(v_uv + ox, qa) - p : p - P(v_uv - ox, qb);\n"
++    "  vec3 dy = abs(qc - q) < abs(q - qd) ? P(v_uv + oy, qc) - p : p - P(v_uv - oy, qd);\n"
++    "  vec3 n = cross(dx, dy); float nl = length(n);\n"
++    "  if (nl <= 0.0) return;\n"
++    "  n /= nl; if (dot(n, p) > 0.0) n = -n;\n"
++    "  float up = dot(n, u_up);\n"
++    "  if (u_k.y > 0.5 && u_k.y < 2.5) { frag = vec4(n * 0.5 + 0.5, c.a); if (u_k.y > 1.5) frag = vec4(vec3(up * 0.5 + 0.5), c.a); return; }\n"
++    "  if (up < 0.93) return;\n"
++    "  vec3 v = normalize(p), r = reflect(v, n);\n"
++    "  if (r.z < 0.02) return;\n"
++    "  float fres = pow(1.0 - clamp(dot(-v, n), 0.0, 1.0), 2.5);\n"
++    /* The floor's own material, as far as its texels tell: an even surface
++     * (asphalt, tiles, stone slabs, metal) takes a reflection, a busy one
++     * (gravel, planks, rubble) little, and grass or earth, where green or a
++     * warm brown leads, none. The picture has nothing else to say about it. */
++    "  vec3 c1 = textureLod(u_col, v_uv + ox * 3.0, 0.0).rgb, c2 = textureLod(u_col, v_uv - ox * 3.0, 0.0).rgb;\n"
++    "  vec3 c3 = textureLod(u_col, v_uv + oy * 3.0, 0.0).rgb, c4 = textureLod(u_col, v_uv - oy * 3.0, 0.0).rgb;\n"
++    "  vec3 lw = vec3(0.299, 0.587, 0.114);\n"
++    "  float l0 = dot(c.rgb, lw);\n"
++    "  float busy = max(max(abs(dot(c1, lw) - l0), abs(dot(c2, lw) - l0)), max(abs(dot(c3, lw) - l0), abs(dot(c4, lw) - l0)));\n"
++    "  vec3 av = (c.rgb + c1 + c2 + c3 + c4) * 0.2;\n"
++    "  float mx = max(av.r, max(av.g, av.b)), mn = min(av.r, min(av.g, av.b));\n"
++    "  float sat = mx > 0.02 ? (mx - mn) / mx : 0.0;\n"
++    "  float green = smoothstep(0.0, 0.06, av.g - max(av.r, av.b));\n"
++    "  float earth = sat * smoothstep(0.0, 0.08, av.r - av.b) * smoothstep(0.25, 0.55, sat);\n"
++    "  float gloss = (1.0 - smoothstep(0.03, 0.12, busy)) * (1.0 - green) * (1.0 - earth);\n"
++    "  if (u_k.y > 2.5) { frag = vec4(vec3(gloss), c.a); return; }\n"
++    "  float w = u_k.x * gloss * (0.06 + 0.94 * fres) * smoothstep(0.93, 0.985, up);\n"
++    "  if (w < 0.004) return;\n"
++    "  float jit = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));\n"
++    "  float t = p.z * 0.012 * (1.0 + jit), t0 = 0.0, hit = 0.0;\n"
++    "  vec2 huv = v_uv;\n"
++    "  for (int i = 0; i < 30; i++) {\n"
++    "    vec3 s = p + r * t;\n"
++    "    vec2 uv = 0.5 + s.xy / s.z * u_f;\n"
++    "    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;\n"
++    "    float qs = Q(uv);\n"
++    "    if (qs > 0.0) {\n"
++    "      float dz = s.z - 16.0 / qs;\n"
++    "      if (dz > 0.0 && dz < max(s.z * 0.05, (t - t0) * 1.5)) {\n"
++    "        float a = t0, b = t;\n"
++    "        for (int k = 0; k < 5; k++) {\n"
++    "          float m = 0.5 * (a + b); vec3 sm = p + r * m; vec2 um = 0.5 + sm.xy / sm.z * u_f; float qm = Q(um);\n"
++    "          if (qm > 0.0 && sm.z - 16.0 / qm > 0.0) { b = m; uv = um; } else a = m;\n"
++    "        }\n"
++    "        huv = uv; hit = 1.0; break;\n"
++    "      }\n"
++    "    }\n"
++    "    t0 = t; t *= 1.22;\n"
++    "  }\n"
++    "  if (hit == 0.0) return;\n"
++    "  vec2 e = min(huv, 1.0 - huv);\n"
++    "  float fade = smoothstep(0.0, 0.08, min(e.x, e.y)) * (1.0 - smoothstep(0.7, 1.0, t / (p.z * 6.0)));\n"
++    "  vec3 refl = textureLod(u_col, huv, 0.0).rgb;\n"
++    "  frag = vec4(mix(c.rgb, refl, clamp(w * fade, 0.0, 1.0)), c.a);\n"
++    "}\n";
++
++static GLuint s_ssr_prog = 0, s_ssr_ctex = 0, s_ssr_cfbo = 0;
++static int s_ssr_w = 0, s_ssr_h = 0;
++static GLint s_ssr_uCol = -1, s_ssr_uDepth = -1, s_ssr_uPx = -1, s_ssr_uF = -1, s_ssr_uUp = -1, s_ssr_uK = -1;
++static uint64_t s_ssr_draws = 0;
++extern int g_psx_reflect, g_psx_view_up[3];   /* the title, live (shadow_mesh.c) */
++static int ssr_mode(void) {
++    static int v = -1;
++    const int live = __atomic_load_n(&g_psx_reflect, __ATOMIC_RELAXED);
++    if (live >= 0) return live;
++    if (v < 0) { const char *e = getenv("PSX_REFLECTIONS"); v = !(e && (!strcmp(e, "off") || e[0] == '0')); }
++    return v;
++}
++static int ssr_color_target(int w, int h) {
++    if (s_ssr_ctex && s_ssr_w == w && s_ssr_h == h) return 1;
++    if (s_ssr_cfbo) { gs_delete_fbs(1, &s_ssr_cfbo); s_ssr_cfbo = 0; }
++    if (s_ssr_ctex) { glDeleteTextures(1, &s_ssr_ctex); s_ssr_ctex = 0; }
++    s_ssr_ctex = make_tex(GL_RGBA8, w, h, GL_RGBA, GL_UNSIGNED_BYTE);
++    if (!s_ssr_ctex) return 0;
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* CLAMP_TO_EDGE */);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
++    p_glGenFramebuffers(1, &s_ssr_cfbo);
++    gs_bind_fb(PSXGL_FRAMEBUFFER, s_ssr_cfbo);
++    p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_ssr_ctex, 0);
++    const GLenum st = p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER);
++    gs_bind_fb(PSXGL_FRAMEBUFFER, 0);
++    if (st != PSXGL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "[reflections] the colour copy's framebuffer is incomplete (0x%x); reflections are off\n", (unsigned)st); return 0; }
++    s_ssr_w = w; s_ssr_h = h;
++    return 1;
++}
++static void ssr_apply(int slot, int y) {
++    static int broken = 0;
++    if (!ssr_mode() || broken || !band_vao() || !s_rp_fbo[slot] || !s_rp_tex[slot]) return;
++    float up[3] = { (float)__atomic_load_n(&g_psx_view_up[0], __ATOMIC_RELAXED) / 10000.f,
++                          (float)__atomic_load_n(&g_psx_view_up[1], __ATOMIC_RELAXED) / 10000.f,
++                          (float)__atomic_load_n(&g_psx_view_up[2], __ATOMIC_RELAXED) / 10000.f };
++    const float ul = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
++    if (ul < 1e-4f) return;   /* no level in play */
++    up[0] /= ul; up[1] /= ul; up[2] /= ul;   /* the title's rows may be fixed point */
++    const int S = s_scale > 0 ? s_scale : 1, W = s_rp_w * S, H = s_rp_h * S;
++    if (W < 16 || H < 16 || y < 0 || y + s_rp_h > VRAM_H) return;
++    GLuint wide = 0;
++    if (s_rp_path == GL_PRES_WIDE) {
++        for (int i = 0; i < WIDE_MAX_SURF; i++)
++            if (s_wide_fbo[i] && s_wide_base[i] == s_rp_base_x) wide = s_wide_fbo[i];
++        if (!wide || s_rp_w != g_wide_w) return;
++    }
++    if (!s_ssr_prog) {
++        s_ssr_prog = build_program(AO_VS, SSR_FS);
++        if (!s_ssr_prog) { broken = 1; fprintf(stderr, "[reflections] the shader did not build; reflections are off\n"); return; }
++        s_ssr_uCol = p_glGetUniformLocation(s_ssr_prog, "u_col");
++        s_ssr_uDepth = p_glGetUniformLocation(s_ssr_prog, "u_depth");
++        s_ssr_uPx = p_glGetUniformLocation(s_ssr_prog, "u_px");
++        s_ssr_uF = p_glGetUniformLocation(s_ssr_prog, "u_f");
++        s_ssr_uUp = p_glGetUniformLocation(s_ssr_prog, "u_up");
++        s_ssr_uK = p_glGetUniformLocation(s_ssr_prog, "u_k");
++    }
++    if (!ao_depth_target(W, H) || !ssr_color_target(W, H)) { broken = 1; return; }
++    static float strength = -1.f;
++    if (strength < 0.f) strength = ao_env("PSX_REFLECTIONS_STRENGTH", 32.f, 0.f, 100.f) / 100.f;
++    /* The band's depth, as ambient occlusion takes it, and a copy of its colour. */
++    gs_disable(GL_SCISSOR_TEST);
++    gs_bind_fb(PSXGL_DRAW_FRAMEBUFFER, s_ao_dfbo);
++    if (wide) {
++        gs_bind_fb(PSXGL_READ_FRAMEBUFFER, wide);
++        p_glBlitFramebuffer(0, y * S, W, y * S + H, 0, 0, W, H, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
++        const int native_w = g_wide_w - 2 * g_wide_off;
++        if (s_wide_fast && native_w > 0 && g_wide_off >= 0) {
++            gs_bind_fb(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
++            p_glBlitFramebuffer(s_rp_base_x * S, y * S, (s_rp_base_x + native_w) * S, y * S + H,
++                                g_wide_off * S, 0, (g_wide_off + native_w) * S, H, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
++        }
++    } else {
++        gs_bind_fb(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
++        p_glBlitFramebuffer(s_rp_base_x * S, y * S, s_rp_base_x * S + W, y * S + H, 0, 0, W, H, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
++    }
++    gs_bind_fb(PSXGL_READ_FRAMEBUFFER, s_rp_fbo[slot]);
++    gs_bind_fb(PSXGL_DRAW_FRAMEBUFFER, s_ssr_cfbo);
++    p_glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    gs_bind_fb(PSXGL_READ_FRAMEBUFFER, 0);
++
++    GLint active = PSXGL_TEXTURE0;
++    glGetIntegerv(0x84E0 /* ACTIVE_TEXTURE */, &active);
++    gs_bind_fb(PSXGL_DRAW_FRAMEBUFFER, s_rp_fbo[slot]);
++    gs_disable(GL_STENCIL_TEST); gs_disable(GL_DEPTH_TEST); gs_disable(GL_BLEND);
++    glViewport(0, 0, W, H);
++    p_glActiveTexture(PSXGL_TEXTURE0 + 13);
++    glBindTexture(GL_TEXTURE_2D, s_ssr_ctex);
++    p_glActiveTexture(PSXGL_TEXTURE0 + 14);
++    glBindTexture(GL_TEXTURE_2D, s_ao_dtex);
++    gs_use_prog(s_ssr_prog);
++    p_glUniform1i(s_ssr_uCol, 13);
++    p_glUniform1i(s_ssr_uDepth, 14);
++    p_glUniform2f(s_ssr_uPx, 1.f / (float)W, 1.f / (float)H);
++    const float focal = (float)H * (4.f / 3.f) * 0.5f;   /* as gpu_ao.inc */
++    p_glUniform2f(s_ssr_uF, focal / (float)W, focal / (float)H);
++    p_glUniform3f(s_ssr_uUp, up[0], up[1], up[2]);
++    static float dbg = -1.f;
++    if (dbg < 0.f) { dbg = ao_env("PSX_REFLECTIONS_DEBUG", 0.f, 0.f, 3.f); fprintf(stderr, "[reflections] first band %dx%d, up %.3f %.3f %.3f\n", W, H, up[0], up[1], up[2]); }
++    p_glUniform2f(s_ssr_uK, strength, dbg);
++    gs_bind_vao(band_vao());
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    gs_bind_vao(0);
++    gs_use_prog(0);
++    glBindTexture(GL_TEXTURE_2D, 0);
++    p_glActiveTexture(PSXGL_TEXTURE0 + 13);
++    glBindTexture(GL_TEXTURE_2D, 0);
++    p_glActiveTexture((GLenum)active);
++    gs_bind_fb(PSXGL_DRAW_FRAMEBUFFER, 0);
++    s_ssr_draws++;
++}
 diff --git a/runtime/src/gpu_vk_renderer.c b/runtime/src/gpu_vk_renderer.c
 index 96f6dec..a05f6c1 100644
 --- a/runtime/src/gpu_vk_renderer.c
@@ -9145,10 +9365,10 @@ index 5e3df6b..4a088f8 100644
              SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
              SDL_GL_MakeCurrent(main_win, main_ctx);   /* share with the emulation context */
 diff --git a/runtime/src/shadow_mesh.c b/runtime/src/shadow_mesh.c
-index 1ba6e57..06ca611 100644
+index 1ba6e57..ca0cccf 100644
 --- a/runtime/src/shadow_mesh.c
 +++ b/runtime/src/shadow_mesh.c
-@@ -69,6 +69,24 @@ int g_psx_shadow_edges = 1;
+@@ -69,6 +69,30 @@ int g_psx_shadow_edges = 1;
  int g_psx_light_budget = 0;
  void psx_mod_gpu_set_light_budget(int on) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_light_budget, on ? 1 : 0, __ATOMIC_RELAXED); }
  void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
@@ -9159,13 +9379,19 @@ index 1ba6e57..06ca611 100644
 +void gr_set_texture_filter(int bilinear);
 +int g_psx_post[3] = { -1, -1, -1 };
 +int g_psx_bloom = -1;   /* what 4: bloom, 0 off .. 3 strong (PSX_BLOOM) */
++int g_psx_reflect = -1;      /* what 9: reflections on floors, 0 off, 1 on (PSX_REFLECTIONS) */
++int g_psx_view_up[3];       /* what 6..8: up as the eye sees it, times 10000; all 0: no level in play */
 +int g_psx_bloom_gate = 1;   /* what 5: 0 while the title shows a menu in the game's own picture */
 +void psx_mod_gpu_set_post(int what, int value) {
++    /* What the image being drawn says about itself comes from whichever
++     * thread draws it, and every thread says nearly the same. */
++    if (what >= 6 && what <= 8) { __atomic_store_n(&g_psx_view_up[what - 6], value, __ATOMIC_RELAXED); return; }
++    if (what == 5) { __atomic_store_n(&g_psx_bloom_gate, value ? 1 : 0, __ATOMIC_RELAXED); return; }
 +    /* A worker thread shares this table and carries older settings; a forked
 +     * worker (PSX_RW_BACKEND=fork) has a table of its own to bring up to date. */
 +    if (psx_rl_worker == PSX_RL_THREAD) return;
 +    if (what == 3) { gr_set_texture_filter(value == 3 ? 3 : value == 2 ? 2 : value ? 1 : 0); return; }
-+    if (what == 5) { __atomic_store_n(&g_psx_bloom_gate, value ? 1 : 0, __ATOMIC_RELAXED); return; }
++    if (what == 9) { __atomic_store_n(&g_psx_reflect, value ? 1 : 0, __ATOMIC_RELAXED); return; }
 +    if (what == 4) { __atomic_store_n(&g_psx_bloom, value < 0 ? 0 : value > 3 ? 3 : value, __ATOMIC_RELAXED); return; }
 +    if (what < 0 || what > 2) return;
 +    __atomic_store_n(&g_psx_post[what], value < 0 ? 0 : value > 2 ? 2 : value, __ATOMIC_RELAXED);

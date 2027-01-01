@@ -108,6 +108,7 @@ extern "C" void ttk_live_env_unpack(const char* in,size_t len) {
         if(!std::strcmp(name,"PSX_AA")) psx_mod_gpu_set_post(0,!std::strcmp(value,"fxaa"));
         else if(!std::strcmp(name,"PSX_AO")) psx_mod_gpu_set_post(1,!std::strcmp(value,"on"));
         else if(!std::strcmp(name,"PSX_CRT")) psx_mod_gpu_set_post(2,!std::strcmp(value,"curved") ? 2 : !std::strcmp(value,"flat") ? 1 : 0);
+        else if(!std::strcmp(name,"PSX_REFLECTIONS")) psx_mod_gpu_set_post(9,std::strcmp(value,"off")!=0);
         else if(!std::strcmp(name,"PSX_BLOOM")) psx_mod_gpu_set_post(4,!std::strcmp(value,"strong") ? 3 : !std::strcmp(value,"normal") ? 2 : !std::strcmp(value,"soft") ? 1 : 0);
         else if(!std::strcmp(name,"PSX_TEXTURE_FILTER")) psx_mod_gpu_set_post(3,!std::strcmp(value,"double") ? 3 : !std::strcmp(value,"sharp") ? 2 : !std::strcmp(value,"smooth") ? 1 : 0);
     }

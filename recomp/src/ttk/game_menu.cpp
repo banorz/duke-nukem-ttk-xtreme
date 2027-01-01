@@ -530,7 +530,7 @@ std::vector<Screen> make_screens() {
         {"AMBIENT OCCLUSION",Section::Controls,"ambient_occlusion","PSX_AO",true,"SOFT SHADE IN CORNERS AND WHERE THINGS MEET THE GROUND",
          {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
         {"BLOOM",Section::Controls,"bloom","PSX_BLOOM",true,"LIGHT SPILLS AROUND NEON, FIRE AND MUZZLE FLASHES",
-         {{"OFF","off","\"off\""},{"SOFT","soft","\"soft\""},{"NORMAL","normal","\"normal\""},{"STRONG","strong","\"strong\""}},0},
+         {{"OFF","off","\"off\""},{"SOFT","soft","\"soft\""},{"NORMAL","normal","\"normal\""},{"STRONG","strong","\"strong\""}},3},
         {"CRT FILTER",Section::Controls,"crt_filter","PSX_CRT",true,"THE SCAN LINES AND PHOSPHOR STRIPES OF A 1998 TELEVISION",
          {{"OFF","off","\"off\""},{"FLAT","flat","\"flat\""},{"CURVED","curved","\"curved\""}},0},
         {"TEXTURE FILTER",Section::Controls,"texture_filter","PSX_TEXTURE_FILTER",true,"DOUBLE: THE PIXELS, TWICE AS FINE. SHARP: CLEAN EDGES. SMOOTH: BLURRED",

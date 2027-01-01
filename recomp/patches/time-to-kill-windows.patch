@@ -7804,7 +7804,7 @@ index 21c96c9..246644f 100644
              {
 diff --git a/runtime/src/gpu_post.inc b/runtime/src/gpu_post.inc
 new file mode 100644
-index 0000000..21dec7b
+index 0000000..584f698
 --- /dev/null
 +++ b/runtime/src/gpu_post.inc
 @@ -0,0 +1,344 @@
@@ -8031,7 +8031,7 @@ index 0000000..21dec7b
 +    s_pp_crt_draws++;
 +}
 +
-+/* PSX_BLOOM=soft|normal|strong (or 1..3): light spills around the bright parts
++/* PSX_BLOOM=off|soft|normal|strong (or 0..3; strong when unset): light spills around the bright parts
 + * of the game's picture (neon, fire, muzzle flashes), before the overlays are
 + * drawn. The bright parts are taken at about 270 rows whatever the window's
 + * size, blurred there twice, and added back over the picture.
@@ -8067,7 +8067,7 @@ index 0000000..21dec7b
 +    if (!__atomic_load_n(&g_psx_bloom_gate, __ATOMIC_RELAXED)) return 0;
 +    const int live = __atomic_load_n(&g_psx_bloom, __ATOMIC_RELAXED);
 +    if (live >= 0) return live;
-+    if (v < 0) { const char *e = getenv("PSX_BLOOM"); v = !e ? 0 : (!strcmp(e, "strong") || e[0] == '3') ? 3 : (!strcmp(e, "normal") || e[0] == '2') ? 2 : (!strcmp(e, "soft") || e[0] == '1') ? 1 : 0; }
++    if (v < 0) { const char *e = getenv("PSX_BLOOM"); v = !e ? 3 : (!strcmp(e, "strong") || e[0] == '3') ? 3 : (!strcmp(e, "normal") || e[0] == '2') ? 2 : (!strcmp(e, "soft") || e[0] == '1') ? 1 : 0; }
 +    return v;
 +}
 +static int pp_bloom_targets(int w, int h) {

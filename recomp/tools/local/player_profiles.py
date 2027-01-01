@@ -177,6 +177,7 @@ GLOWS_MODES = ('on', 'off')
 PICTURE_MODES = {'room_echo': ('on', 'off'), 'antialiasing': ('off', 'fxaa'), 'ambient_occlusion': ('off', 'on'),
                  'crt_filter': ('off', 'flat', 'curved'), 'bloom': ('off', 'soft', 'normal', 'strong'), 'texture_filter': ('nearest', 'double', 'sharp', 'smooth')}
 PICTURE_DEFAULTS = {key: modes[0] for key, modes in PICTURE_MODES.items()}
+PICTURE_DEFAULTS['bloom'] = 'strong'
 PICTURE_ENV = {'room_echo': 'DNTTK_ROOM_REVERB', 'antialiasing': 'PSX_AA', 'ambient_occlusion': 'PSX_AO', 'crt_filter': 'PSX_CRT', 'bloom': 'PSX_BLOOM', 'texture_filter': 'PSX_TEXTURE_FILTER'}
 # D23X OPTIONS > DISPLAY (Modernized only; Vanilla keeps the driver vsync):
 # VSYNC. on (the default) holds the original presentation to the display's
@@ -421,7 +422,7 @@ def validate_controls(value):
     if isinstance(value, dict):
         # The picture passes: absent in older profiles, and a value this build
         # does not know becomes the default.
-        value = {**value, **{key: value.get(key) if valid_enum(value.get(key), modes) else modes[0] for key, modes in PICTURE_MODES.items()}}
+        value = {**value, **{key: value.get(key) if valid_enum(value.get(key), modes) else PICTURE_DEFAULTS[key] for key, modes in PICTURE_MODES.items()}}
     if isinstance(value, dict):
         # D19X: recover this additive field without losing other preferences.
         fov = value.get('first_person_fov', 90)

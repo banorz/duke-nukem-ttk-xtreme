@@ -469,7 +469,7 @@ static void lights_publish() {
         std::sort(s,s+k,[](const Seen& a,const Seen& b){return a.d<b.d;});
         for(unsigned j=0;j<k && j<PSX_MOD_SCENE_LAMPS;++j) {
             const PSXModLight& l=v.l[s[j].i];float* g=&v.seen[8*v.nseen++];
-            g[0]=l.x;g[1]=l.y;g[2]=l.z;g[3]=std::clamp(l.radius*0.08f,120.0f,520.0f);g[4]=l.r;g[5]=l.g;g[6]=l.b;g[7]=0;
+            g[0]=l.x;g[1]=l.y;g[2]=l.z;g[3]=std::clamp(l.radius*0.035f,50.0f,220.0f);g[4]=l.r;g[5]=l.g;g[6]=l.b;g[7]=0;
         }
     }
     const int d41p=lamp_bake_d41p(cand,scene0,lamps_end);
@@ -767,7 +767,7 @@ static void lights_shake(CPUState* cpu) {
 }
 // Host walk (draw time, live process and redraw workers): this image's
 // lights relative to the eye that the corners are given in.
-static void lights_upload(bool valid,const double m[9],const double eye[3]) {
+static void lights_upload(bool valid,const double m[9],const double eye[3],double h=386) {
     // D41H: normals only matter where the shader lights (a light or a dimmed
     // ambient); otherwise lit triangles keep their original color.
     near_clip_light_frame(valid && lights_enabled(),m,light_view.smooth && (light_view.n>0 || light_view.amb!=1.0f),eye);
@@ -792,6 +792,10 @@ static void lights_upload(bool valid,const double m[9],const double eye[3]) {
         psx_mod_gpu_set_view(v12);
         float s[8+PSX_MOD_SCENE_LAMPS*8]={};
         for(int i=0;i<3;++i) s[i]=(float)((double)(int32_t)psx_mod_read_word(player+4+4*i)-eye[i]);
+        // The projection, in the picture's own pixels: the game's H, and across
+        // it H times the stretch its view matrix gives x (512 wide, widescreen).
+        const auto row=[&](int r){return std::sqrt(m[r]*m[r]+m[r+1]*m[r+1]+m[r+2]*m[r+2]);};
+        s[3]=(float)(h*row(0)/std::max(row(3),1e-6));s[4]=(float)h;
         const unsigned k=lights_enabled() ? std::min<unsigned>(light_view.nseen,PSX_MOD_SCENE_LAMPS) : 0;
         for(unsigned j=0;j<k;++j) {
             std::memcpy(s+8+8*j,light_view.seen+8*j,8*sizeof(float));

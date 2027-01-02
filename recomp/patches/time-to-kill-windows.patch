@@ -221,7 +221,7 @@ index 0000000..89e033a
 +#endif /* _WIN32 || __ANDROID__ */
 +#endif
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
-index 0de3bb5..ec0d2e8 100644
+index 0de3bb5..e664a66 100644
 --- a/runtime/include/mod_plugins.h
 +++ b/runtime/include/mod_plugins.h
 @@ -458,6 +458,9 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
@@ -234,7 +234,7 @@ index 0de3bb5..ec0d2e8 100644
  int psx_mod_gpu_host_vertex_mode(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage, uint32_t mode);
  /* Time to Kill D41A (dynamic lighting): the world-space position of a host
   * vertex just described with one of the calls above (same addr and word),
-@@ -496,6 +499,19 @@ int psx_mod_gpu_host_vertex_world_normal_surface(uint32_t addr, uint32_t word, f
+@@ -496,6 +499,20 @@ int psx_mod_gpu_host_vertex_world_normal_surface(uint32_t addr, uint32_t word, f
  #define PSX_MOD_MAX_LIGHTS 32
  typedef struct { float x, y, z, radius, r, g, b, flags; } PSXModLight;
  void psx_mod_gpu_set_lights(const PSXModLight *lights, int n, float ambient);
@@ -243,7 +243,8 @@ index 0de3bb5..ec0d2e8 100644
 + * in the world. Travels with the image like its lights. NULL: no view. */
 +void psx_mod_gpu_set_view(const float *v12);
 +/* Overkill: more of this image's scene for the same pass, after its view.
-+ * kind 0: Duke's place (x y z) and 5 zeros, then 8 floats for each lamp that
++ * kind 0: Duke's place (x y z), the focal length across and down in the
++ * picture's own pixels, 3 zeros, then 8 floats for each lamp that
 + * can be seen as one (x y z, halo radius, r g b, 0), at most
 + * PSX_MOD_SCENE_LAMPS. kind 1: one piece of a level water surface (its
 + * surface's number, x0, z0, x1, z1, y); pieces of one surface join. Places
@@ -254,7 +255,7 @@ index 0de3bb5..ec0d2e8 100644
  /* Time to Kill D41F (shadows): a light whose flags carry a shadow slot
   * (flags = wrap bit 1 + 2 * (slot + 1)) is stopped by the shadow mesh: the
   * renderer keeps a cube depth map per slot, rendered from the light's world
-@@ -516,6 +532,16 @@ void psx_mod_gpu_set_shadows(const PSXModShadow *s, int n);
+@@ -516,6 +533,16 @@ void psx_mod_gpu_set_shadows(const PSXModShadow *s, int n);
   * shape of the occluding triangles, anti-aliased), 0 simple (one texel),
   * 2 reference (developer: the exact test at every pixel). */
  void psx_mod_gpu_set_shadow_edges(int smooth);
@@ -8911,10 +8912,10 @@ index 0000000..63df8c2
 +#endif
 diff --git a/runtime/src/gpu_ssr.inc b/runtime/src/gpu_ssr.inc
 new file mode 100644
-index 0000000..28615a1
+index 0000000..aefc61a
 --- /dev/null
 +++ b/runtime/src/gpu_ssr.inc
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,449 @@
 +/* Reflections on floors, included by gpu_gl_renderer.c after gpu_ao.inc. Runs
 + * on a frame's band right after it has been copied into its cache image,
 + * before ambient occlusion, on the depth the host triangles left.
@@ -8969,7 +8970,7 @@ index 0000000..28615a1
 +    "  vec2 u = 0.5 + l.xy / l.z * u_f; vec2 e = min(u, 1.0 - u);\n"
 +    "  float edge = smoothstep(0.0, 0.05, min(e.x, e.y));\n"
 +    "  if (edge <= 0.0) return vec4(0.0);\n"
-+    "  vec2 r = 75.0 / l.z * u_f; vec3 m = vec3(0.0); float s = 0.0;\n"
++    "  vec2 r = 36.0 / l.z * u_f; vec3 m = vec3(0.0); float s = 0.0;\n"
 +    "  for (int i = 0; i < 49; i++) {\n"
 +    "    vec2 uv = u + r * vec2(float(i % 7) - 3.0, float(i / 7) - 3.0);\n"
 +    "    vec3 c = textureLod(u_col, uv, 0.0).rgb;\n"
@@ -8988,7 +8989,7 @@ index 0000000..28615a1
 +    "  float q = Q(uv); if (q <= 0.0) return 1.0;\n"
 +    "  vec3 d = P(uv, q); float near = smoothstep(260.0, 420.0, d.z); d -= u_duke;\n"
 +    "  float h = dot(d, u_up); vec3 f = d - u_up * h;\n"
-+    "  return near * max(smoothstep(950.0, 1150.0, length(f)), smoothstep(1100.0, 1300.0, abs(h)));\n"
++    "  return near * max(smoothstep(480.0, 620.0, length(f)), smoothstep(1100.0, 1300.0, abs(h)));\n"
 +    "}\n"
 +    "vec3 smear(vec3 c){\n"
 +    "  if (u_mb.z < 0.5) return vec3(0.0);\n"
@@ -9083,7 +9084,7 @@ index 0000000..28615a1
 +    "    rgb *= 1.0 - u_fx.z * occ * 0.55 * clamp(best / (sum * 0.6 + 0.12), 0.0, 1.0);\n"
 +    "  }\n"
 +    "  if (u_fx.x > 0.0 && max(gloss, water) > 0.02) for (int i = 0; i < u_ng; i++) {\n"
-+    "    vec4 lp = u_g[i * 2]; vec3 d = lp.xyz - p; float dist = length(d), reach = lp.w * 12.0;\n"
++    "    vec4 lp = u_g[i * 2]; vec3 d = lp.xyz - p; float dist = length(d), reach = lp.w * 27.0;\n"
 +    "    if (dist >= reach || dist < 1.0 || dot(n, normalize(d / dist - v)) < 0.85) continue;\n"
 +    "    vec4 k = lamp(lp.xyz); if (k.w <= 0.0) continue;\n"
 +    "    d = k.xyz - p; dist = length(d); vec3 l = d / max(dist, 1.0);\n"
@@ -9142,7 +9143,7 @@ index 0000000..28615a1
 +    "  if (u_fx.y > 0.0) {\n"
 +    "    vec3 air = vec3(0.0);\n"
 +    "    for (int i = 0; i < u_ng; i++) {\n"
-+    "      vec4 lp = u_g[i * 2]; float b = dot(v, lp.xyz), rr = lp.w + 340.0;\n"
++    "      vec4 lp = u_g[i * 2]; float b = dot(v, lp.xyz), rr = lp.w + 150.0;\n"
 +    "      if (b <= 0.0 || dot(lp.xyz, lp.xyz) - b * b >= rr * rr) continue;\n"
 +    "      vec4 m = lamp(lp.xyz); if (m.w <= 0.0) continue;\n"
 +    "      b = dot(v, m.xyz); rr = lp.w; float ll = dot(m.xyz, m.xyz), h = sqrt(max(ll - b * b, 0.0));\n"
@@ -9283,10 +9284,13 @@ index 0000000..28615a1
 +    p_glUniform1i(s_ssr_uDepth, 14);
 +    p_glUniform2f(s_ssr_uPx, 1.f / (float)W, 1.f / (float)H);
 +    const float focal = (float)H * (4.f / 3.f) * 0.5f;   /* as gpu_ao.inc */
-+    p_glUniform2f(s_ssr_uF, focal / (float)W, focal / (float)H);
++    /* The title says how this image was projected; else as gpu_ao.inc. */
++    const int known = s_scene_lamps >= 0 && s_scene[3] > 1.f && s_scene[4] > 1.f;
++    const float ufx = known ? s_scene[3] / (float)s_rp_w : focal / (float)W, ufy = known ? s_scene[4] / (float)s_rp_h : focal / (float)H;
++    p_glUniform2f(s_ssr_uF, ufx, ufy);
 +    p_glUniform3f(s_ssr_uUp, up[0], up[1], up[2]);
 +    static float dbg = -1.f;
-+    if (dbg < 0.f) { dbg = ao_env("PSX_REFLECTIONS_DEBUG", 0.f, 0.f, 3.f); fprintf(stderr, "[reflections] first band %dx%d, up %.3f %.3f %.3f\n", W, H, up[0], up[1], up[2]); }
++    if (dbg < 0.f) { dbg = ao_env("PSX_REFLECTIONS_DEBUG", 0.f, 0.f, 3.f); fprintf(stderr, "[reflections] first band %dx%d, up %.3f %.3f %.3f, focal %.3f %.3f\n", W, H, up[0], up[1], up[2], ufx, ufy); }
 +    p_glUniform2f(s_ssr_uK, refl ? strength : 0.f, dbg);
 +    /* The world's axes as the eye sees them: the columns of the title's
 +     * view rows (right, down, forward), each row made one long. */
@@ -9331,12 +9335,12 @@ index 0000000..28615a1
 +    if (s_scene_waters) p_glUniform4fv(s_ssr_uWr, s_scene_waters * 2, s_scene_water);
 +    p_glUniform3f(s_ssr_uDuke, dk[0], dk[1], dk[2]);
 +    {
-+        /* A shutter open for a sixtieth of a second, at most 2% of the picture each way. */
++        /* A shutter open for a hundredth of a second, at most 1.4% of the picture each way. */
 +        float ty = 0.f, tp = 0.f;
 +        if (blur) { __atomic_load(&g_psx_turn[0], &ty, __ATOMIC_RELAXED); __atomic_load(&g_psx_turn[1], &tp, __ATOMIC_RELAXED); }
-+        float bx = ty * 0.008f * focal / (float)W, by = -tp * 0.008f * focal / (float)H;
++        float bx = ty * 0.005f * ufx, by = -tp * 0.005f * ufy;
 +        const float ml = sqrtf(bx * bx + by * by);
-+        if (ml > 0.02f) { bx *= 0.02f / ml; by *= 0.02f / ml; }
++        if (ml > 0.014f) { bx *= 0.014f / ml; by *= 0.014f / ml; }
 +        p_glUniform4f(s_ssr_uMb, bx, by, ml > 0.0006f ? 1.f : 0.f, 0.f);
 +    }
 +    p_glUniform1i(s_ssr_uNl, nl);

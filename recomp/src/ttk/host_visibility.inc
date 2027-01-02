@@ -459,7 +459,7 @@ static void host_vis_lights_only(CPUState* cpu) {
     for(int i=0;i<3;++i) c.eye[i]=(int32_t)psx_mod_read_word(cam+0x14+4*i);
     c.h=(uint16_t)cpu->gte_ctrl[26];
     host_vis_frame_cam=c;host_vis_frame_cam_addr=cam;
-    lights_upload(true,c.m,c.eye);
+    lights_upload(true,c.m,c.eye,c.h);
     host_vis_shown.assign(rooms,false);host_vis_shown[source]=true;
     uint32_t n=0;host_vis_last_order[n++]=(uint16_t)source;
     for(uint32_t i=0;i<count;++i) {
@@ -503,7 +503,7 @@ static bool host_vis_walk(CPUState* cpu) {
     const double gx=(view[2]-view[0])*0.5*host_vis_guard(),gy=(view[3]-view[1])*0.5*host_vis_guard();
     const double guard[4]={view[0]-gx,view[1]-gy,view[2]+gx,view[3]+gy};
     host_vis_frame_cam=c;std::copy(guard,guard+4,host_vis_frame_guard);host_vis_frame_cam_addr=cam;
-    lights_upload(true,c.m,c.eye); // D41A
+    lights_upload(true,c.m,c.eye,c.h); // D41A
     host_vis_game_count=count;
     for(uint32_t i=0;i<count;++i) {
         const uint32_t e=0x800d68b0+12*i;host_vis_game[i].room=psx_mod_read_word(e+8);

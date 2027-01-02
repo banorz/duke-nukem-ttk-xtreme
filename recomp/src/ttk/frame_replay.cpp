@@ -671,6 +671,7 @@ struct Params {
     uint32_t feed_player;
     uint8_t feed_cam[security_feed_camera_bytes];
     uint32_t nparts;         // D23AS: particle in-betweens after the transforms
+    float turn[2];           // Overkill: how fast the view turns at this image, radians a second (yaw, pitch)
 };
 struct MatPatch {uint32_t addr; Mat mat;};
 constexpr uint32_t params_max=60000;
@@ -1444,6 +1445,38 @@ void blend_time_report(uint64_t serial) {
 // Build and submit one redraw job of base toward next at alpha.
 uint32_t submitted_menu=0;   // D19C: menu signature of the image the last job draws from
 uint32_t submitted_rev=0;    // D19B: our menu revision of that image
+// Overkill: how fast the view turns at a redraw, for the motion blur: its view
+// against the redraw shown a thirtieth of a second before it (the one before
+// it at 30 a second and below), by the times both are shown at. Two images at
+// 60 a second: a mouse that reports slower than the screen would otherwise
+// stop and start. A view that stops has none a thirtieth of a second later.
+double submit_target_ms=-1;   // when the redraw being submitted is shown (the callers below)
+double wrapped(double a) {return std::remainder(a,6.283185307179586);}
+void view_turn(Params& p) {
+    struct Seen {double t,yaw,pitch;};
+    static Seen seen[16];static int n=0;
+    const double t=submit_target_ms;
+    if(t<0) return;
+    if(!(p.flags&1)) {n=0;return;}   // a cut
+    const double x=p.camera.view[6],y=p.camera.view[7],z=p.camera.view[8],len=std::sqrt(x*x+y*y+z*z);
+    if(len<1) {n=0;return;}
+    const Seen now{t,std::atan2(x,z),std::asin(std::clamp(y/len,-1.0,1.0))};
+    while(n && seen[n-1].t>=t-0.5) --n;   // the same present again
+    if(n) {
+        int i=n-1;
+        while(i>0 && t-seen[i-1].t<=34.5) --i;
+        const double dt=(t-seen[i].t)/1000,dy=wrapped(now.yaw-seen[i].yaw),dp=now.pitch-seen[i].pitch;
+        if(dt<0.1 && std::fabs(dy)<0.5 && std::fabs(dp)<0.5) {p.turn[0]=(float)(dy/dt);p.turn[1]=(float)(dp/dt);}
+        else n=0;
+    }
+    if(n==16) {std::memmove(seen,seen+1,sizeof seen-sizeof *seen);--n;}
+    seen[n++]=now;
+    static const bool trace=std::getenv("DNTTK_TURN_TRACE")!=nullptr;
+    if(trace) std::fprintf(stderr,"[turn] %.2f yaw %.4f pitch %.4f turn %.3f %.3f\n",t,now.yaw,now.pitch,p.turn[0],p.turn[1]);
+}
+PSX_RL float image_turn[2]={0,0};   // the redraw this thread is drawing
+PSX_RL bool image_turn_known=false;
+
 int submit_job(Frame& base,const Frame& next,double alpha,bool late,double look_ms) {
     submitted_menu=base.menu; submitted_rev=base.menu_rev;
     // Callers store this job at base.njobs.
@@ -1525,6 +1558,7 @@ int submit_job(Frame& base,const Frame& next,double alpha,bool late,double look_
             } else ++late_skipped;
         }
         apply_vista(p);   // D20L
+        view_turn(p);
         std::memcpy(param_buffer,&p,sizeof p);
     }
     {
@@ -1657,7 +1691,9 @@ void submit_due(const PSXModPresentInfo* info,Frame* shown) {
             // redraw happens to be submitted (DNTTK_LATE_SAMPLE=0: now).
             static const bool sample=[]{const char* e=std::getenv("DNTTK_LATE_SAMPLE");return !(e && e[0]=='0' && !e[1]);}();
             const double look_ms=sample ? std::min(t-late_lead_ms,now_ms) : now_ms;
+            submit_target_ms=t;
             const int job=submit_job(*f,*to,alpha,!f->frontend,look_ms);
+            submit_target_ms=-1;
             if(job<0) return;   // no free worker job: try again at the next tick
             const int n=f->njobs++;
             f->alpha[n]=(float)alpha; f->failed[n]=false; f->jobs[n]=job; f->submitted[n]=true; f->shows[n]=submitted_menu; f->shows_rev[n]=submitted_rev;
@@ -2433,6 +2469,8 @@ int worker_draw(CPUState* source,const void* params,uint32_t len) {
     // D17AY developer comparison: DNTTK_DRAW_POSE=tick keeps every draw-time
     // reader on the last game tick (the behavior before D17AY).
     static const bool pose_tick=[]{const char* t=std::getenv("DNTTK_DRAW_POSE");return t && !std::strcmp(t,"tick");}();
+    image_turn[0]=p.turn[0]; image_turn[1]=p.turn[1]; image_turn_known=true;
+    struct TurnEnd {~TurnEnd() {image_turn_known=false;}} turn_end;
     draw_poses={};
     draw_poses.valid=true; draw_poses.tick=pose_tick; draw_poses.serial=p.serial; draw_poses.alpha=p.alpha;
     draw_poses.n=std::min<uint32_t>(p.nposes,max_poses); std::memcpy(draw_poses.pose,p.pose,sizeof p.pose);
@@ -3076,7 +3114,9 @@ int timeline_provider(const PSXModPresentInfo* info) {
             if(pose_trace) std::fprintf(stderr,"[submit] host_ms=%.3f t=%.3f lead=%.2f delay=%.2f need=%.2f period=%.3f\n",now_ms,t,late_lead_ms,timeline_delay(),t-pair_end_ms,period);
         }}
         const double look_ms=std::min(t-late_lead_ms,now_ms);
+        submit_target_ms=t;
         const int job=submit_job(*f,*next,alpha,!f->frontend,look_ms);
+        submit_target_ms=-1;
         if(job<0) {++ro_nojob;break;}
         if(next==f) ++menu_alone_jobs;
         const int i=f->njobs++;
@@ -4301,4 +4341,13 @@ TTK_REGISTER(register_ttk_frame_replay, TTK_RANK_FRAME_REPLAY) {
     psx_mod_register_function_entry_plugin("ttk.frame.replay.xf",0x800292a0u,[](CPUState* cpu,uint32_t fn){ttk::thrown_pose(cpu);ttk::bell_pose(cpu);ttk::transform_load(cpu,fn);ttk::bolt_at_barrel(cpu);});
     psx_mod_register_function_entry_plugin("ttk.frame.replay",0x8001fba0u,ttk::composition_end);
     psx_mod_register_function_entry_plugin("ttk.frame.replay",ttk::flip,ttk::redraw_only_flip);
+}
+
+namespace ttk {
+// The redraw this thread is drawing: how fast its view turns. False: it draws none.
+bool redraw_view_turn(float out[2]) {
+    if(!image_turn_known) return false;
+    out[0]=image_turn[0];out[1]=image_turn[1];
+    return true;
+}
 }

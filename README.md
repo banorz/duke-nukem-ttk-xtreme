@@ -122,6 +122,8 @@ Good to know:
 - Reflections can only show what is already in the picture: something behind
   the camera or off the edge is not mirrored.
 - With MOTION BLUR on, enemies smear along with the world.
+- Health, ammo and on-screen messages are left out of these effects: they do
+  not smear, glow or reflect. ANTIALIASING and CRT FILTER do cover them.
 - These effects were checked on Windows. They have not been tried on Android
   or Linux.
 

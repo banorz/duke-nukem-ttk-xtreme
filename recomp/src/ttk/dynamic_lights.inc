@@ -779,9 +779,7 @@ static void lights_upload(bool valid,const double m[9],const double eye[3],doubl
     // None here is the bake's own inactive state: no channel lamps, gain 1.
     static const float no_eye[3]={0,0,0};
     psx_mod_gpu_set_light_budget(light_budget_on() ? 1 : 0);   // D41AD
-    // Overkill: bloom only over the level in play, never over a menu or a
-    // briefing that the game draws into its own picture.
-    psx_mod_gpu_set_post(5,valid && gameplay_context() ? 1 : 0);
+    psx_mod_gpu_set_post(38,15);   // the status bar's and messages' texture page (automap.cpp hud_packet)
     // Up as the eye sees it, for the floor reflections (the world's -Y
     // through the view rows right, down, forward); none outside a level.
     for(int i=0;i<3;++i) psx_mod_gpu_set_post(6+i,valid && m ? (int)std::lround(-m[3*i+1]*10000) : 0);
@@ -796,6 +794,17 @@ static void lights_upload(bool valid,const double m[9],const double eye[3],doubl
         // it H times the stretch its view matrix gives x (512 wide, widescreen).
         const auto row=[&](int r){return std::sqrt(m[r]*m[r]+m[r+1]*m[r+1]+m[r+2]*m[r+2]);};
         s[3]=(float)(h*row(0)/std::max(row(3),1e-6));s[4]=(float)h;
+        if(!redraw_view_turn(s+5)) {
+            // The game's own image (no redraws): against its last one.
+            static double at=0,yaw=0,pitch=0;
+            const double now=input_clock_ms(),l=std::max(row(6),1e-6),y=std::atan2(m[6],m[8]),p=std::asin(std::clamp(m[7]/l,-1.0,1.0));
+            const double dt=(now-at)/1000,dy=std::remainder(y-yaw,6.283185307179586),dp=p-pitch;
+            if(dt>0.001 && dt<0.15 && std::fabs(dy)<0.8 && std::fabs(dp)<0.8) {s[5]=(float)(dy/dt);s[6]=(float)(dp/dt);}
+            at=now;yaw=y;pitch=p;
+        }
+        // Bloom only over the level in play, never over a menu or a briefing
+        // that the game draws into its own picture.
+        s[7]=gameplay_context() ? 1.0f : 0.0f;
         const unsigned k=lights_enabled() ? std::min<unsigned>(light_view.nseen,PSX_MOD_SCENE_LAMPS) : 0;
         for(unsigned j=0;j<k;++j) {
             std::memcpy(s+8+8*j,light_view.seen+8*j,8*sizeof(float));

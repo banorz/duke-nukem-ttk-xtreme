@@ -108,6 +108,7 @@ extern "C" PSX_RL uint64_t s_frame_count;
 PSX_RL int g_ttk_hook_mute=0;
 PSX_RL_COPY(g_ttk_hook_mute)
 namespace ttk {
+bool redraw_view_turn(float out[2]);   // frame_replay.cpp: this redraw's turning speed (dynamic_lights.inc)
 static constexpr uint32_t player=0x800d7198, camera=0x800d6eb0;
 // D08AA: the one Modernized walk/run pace. These are the land baselines
 // (walk 72/74 ~10.6, run 76/78 ~49.7 units per vblank, measured on three

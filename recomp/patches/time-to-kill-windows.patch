@@ -7466,7 +7466,7 @@ index 0000000..eb18991
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec, dev_idle};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 21c96c9..6ba5d36 100644
+index 21c96c9..ebe33c5 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -1,5 +1,6 @@
@@ -7537,7 +7537,67 @@ index 21c96c9..6ba5d36 100644
  void gl_set_lights(const void *lights, int n, float ambient) {
      const GLLightIn *l = (const GLLightIn *)lights;
      const int stall = psx_stall_enter(PSX_STALL_UPLOAD);
-@@ -2374,7 +2415,7 @@ static const char *TEX_FS =
+@@ -2157,6 +2198,49 @@ static const char *TEX_FS =
+     "  return 1.0 - 0.25 * float((hit & 1u) + ((hit >> 1) & 1u) + ((hit >> 2) & 1u) + (hit >> 3));\n"
+     "}\n"
+     "#endif\n"
++    "/* SOFT (u_shmode 3): a light of some size (u_shq.z, units across its half)\n"
++    " * blurs an edge the more, the farther the surface is from what shades it.\n"
++    " * Points round this one on the surface's own plane look up the triangle that\n"
++    " * stands before them (ids); its mean place along the ray gives the width, and\n"
++    " * the map is then read at points over that width. Staying on the plane keeps\n"
++    " * the surface from shading itself. */\n"
++    "#if SH_EXACT\n"
++    "vec2 sh_disc(int i, float n, float a){ float r = sqrt((float(i) + 0.5) / n), g = a + 2.39996 * float(i); return r * vec2(cos(g), sin(g)); }\n"
++    "float sh_soft(int s, vec3 dv, vec3 nf, float T, float k, int cols, float far){\n"
++    "  vec3 L = u_shlw[s].xyz;\n"
++    "  float len = length(dv), tlo = 2.0 / len, texel = len * 2.0 / (T * k);\n"
++    "  vec3 t1 = normalize(abs(nf.y) < 0.9 ? cross(nf, vec3(0.0, 1.0, 0.0)) : cross(nf, vec3(1.0, 0.0, 0.0))), t2 = cross(nf, t1);\n"
++    "  float an = 6.28318 * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));\n"
++    "  float R = min(u_shq.z * 2.5, len * 0.4), sum = 0.0, cnt = 0.0;\n"
++    "  for (int i = 0; i < 8; i++) {\n"
++    "    vec2 o = sh_disc(i, 8.0, an) * R;\n"
++    "    vec3 P = dv + t1 * o.x + t2 * o.y;\n"
++    "    int f = sh_face(P), t = s * 6 + f;\n"
++    "    ivec2 c = clamp(ivec2(floor(sh_uv(P, f, k) * T)), ivec2(0), ivec2(int(T) - 1));\n"
++    "    uint id = texelFetch(u_shid, ivec2(t % cols, t / cols) * int(T) + c, 0).r;\n"
++    "    if (id == 0u) continue;\n"
++    "    int b = int(id - 1u) * 4;\n"
++    "    vec3 N = texelFetch(u_shtri, b + 3).xyz;\n"
++    "    float dn = dot(P, N), h = dot(texelFetch(u_shtri, b).xyz - L, N);\n"
++    "    if (abs(dn) < 0.001 || abs(dn - h) < 6.0) continue;\n"
++    "    float q = h / dn;\n"
++    "    if (q > tlo && q < 1.0) { sum += q; cnt += 1.0; }\n"
++    "  }\n"
++    "  float w = texel;\n"
++    "  if (cnt > 0.0) { float q = sum / cnt; w = clamp(u_shq.z * (1.0 - q) / q, texel, R); }\n"
++    "  int n = cnt > 0.0 ? 16 : 1;\n"
++    "  float v = 0.0;\n"
++    "  for (int i = 0; i < n; i++) {\n"
++    "    vec2 o = n > 1 ? sh_disc(i, 16.0, an) * w : vec2(0.0);\n"
++    "    vec3 P = dv + t1 * o.x + t2 * o.y;\n"
++    "    P += nf * texel * u_shtune.x;\n"
++    "    int f = sh_face(P), t = s * 6 + f;\n"
++    "    v += texture(u_shmap, vec3((vec2(float(t % cols), float(t / cols)) * T + clamp(sh_uv(P, f, k) * T, vec2(1.5), vec2(T - 1.5))) * u_shgeo.zw,\n"
++    "                               min((length(P) - texel * u_shtune.y) / far, 1.0)));\n"
++    "  }\n"
++    "  return v / float(n);\n"
++    "}\n"
++    "#endif\n"
+     "/* dv: fragment minus light; nf: the surface normal on the light's side;\n"
+     "    * xok: this light may run the exact test. */\n"
+     "float shadow_vis(int s, vec3 dv, vec3 nf, bool xok){\n"
+@@ -2186,7 +2270,8 @@ static const char *TEX_FS =
+     "   * there the exact test decides. Elsewhere one filtered tap, as SIMPLE\n"
+     "   * but filtered. */\n"
+     "  vec4 lw = u_shlw[s];\n"
+-    "  if (lw.w > 0.0 && abs(u_shtune.w - 2.0) > 0.5) {\n"
++    "  if (u_shmode == 3 && lw.w > 0.0 && xok) return sh_soft(s, dv0, nf, T, k, cols, far);\n"
++    "  if (u_shmode != 3 && lw.w > 0.0 && abs(u_shtune.w - 2.0) > 0.5) {\n"
+     "    int f0 = sh_face(dv0);\n"
+     "    vec2 u0 = sh_uv(dv0, f0, k);\n"
+     "    int t0 = s * 6 + f0;\n"
+@@ -2374,7 +2459,7 @@ static const char *TEX_FS =
      "uniform int u_semimode;  /* PS1 blend mode; drives dual-source factors */\n"
      "uniform ivec4 u_twin;    /* texture window: mask_x, mask_y, off_x, off_y */\n"
      "uniform int u_maskset;   /* GP0(E6h) set-mask: OR bit15 into output */\n"
@@ -7546,7 +7606,7 @@ index 21c96c9..6ba5d36 100644
      "uniform float u_shift;\n"
      "int vram_at(int x, int y){\n"
      "  if ((v_depth & 4) != 0) return int(texelFetch(u_foreign, ivec2(x & 1023, y & 511), 0).r);\n"
-@@ -2420,11 +2461,43 @@ static const char *TEX_FS =
+@@ -2420,11 +2505,43 @@ static const char *TEX_FS =
      "   * AND this prim's packet carried full GTE projection provenance, so the\n"
      "   * default is the PS1's affine (noperspective) mapping. */\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -7590,7 +7650,7 @@ index 21c96c9..6ba5d36 100644
      "  } else {\n"
      "    /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base\n"
      "     * (cutout + STP authority), the neighbours lie toward the sub-texel\n"
-@@ -2438,6 +2511,10 @@ static const char *TEX_FS =
+@@ -2438,6 +2555,10 @@ static const char *TEX_FS =
      "    float fx = uv.x - float(iu) - 0.5, fy = uv.y - float(iv) - 0.5;\n"
      "    int sx = fx < 0.0 ? -1 : 1, sy = fy < 0.0 ? -1 : 1;\n"
      "    fx = abs(fx); fy = abs(fy);\n"
@@ -7601,7 +7661,7 @@ index 21c96c9..6ba5d36 100644
      "    int c00 = fetch_texel(iu, iv);\n"
      "    if (c00 == 0) discard;\n"
      "    int c10 = fetch_texel(iu + sx, iv);\n"
-@@ -2462,7 +2539,15 @@ static const char *TEX_FS =
+@@ -2462,7 +2583,15 @@ static const char *TEX_FS =
      "  }\n"
      "  if (u_semipass == 1 && stp == 1) discard;\n"
      "  if (u_semipass == 2 && stp == 0) discard;\n"
@@ -7618,7 +7678,7 @@ index 21c96c9..6ba5d36 100644
      "#if SH_LIGHTS\n"
      "    if (v_lit != 0 && (u_nlights > 0 || u_amb != 1.0 || (u_bk_on != 0 && v_surf != 0u))) {\n"
      "      /* D41D: emitter texels (bright and strongly colored: sign letters,\n"
-@@ -2479,13 +2564,13 @@ static const char *TEX_FS =
+@@ -2479,13 +2608,13 @@ static const char *TEX_FS =
      "      /* D41AC developer view (PSX_EMITTER_VIEW=1): the emitter test's catch,\n"
      "       * magenta on the world, green on models (shading normals), over gray;\n"
      "       * 2: the texel itself, unlit. */\n"
@@ -7634,7 +7694,7 @@ index 21c96c9..6ba5d36 100644
      /* Time to Kill D08A44: Duke 3D's night-vision look for a creature (its
       * palette 6 at shade 0): no light or shade, the texel's luminance inverted
       * onto a pale-lime ramp, so dark texels glow brightest. */
-@@ -2552,7 +2637,7 @@ static const char *ZPRE_FS =
+@@ -2552,7 +2681,7 @@ static const char *ZPRE_FS =
      "void main(){\n"
      "  if (v_coverage < 1.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056,0.00583715)))) >= v_coverage) discard;\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -7643,7 +7703,7 @@ index 21c96c9..6ba5d36 100644
      "    if (fetch_texel(int(floor(uv.x)), int(floor(uv.y))) == 0) discard;\n"
      "  } else {\n"
      "    uv += vec2(u_shift);\n"
-@@ -4267,6 +4352,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4267,6 +4396,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
      if (clut_bank) depth += 8;
      const int remap = texpage != 0x8000 && s_host_remap;   /* D08A44 */
      if (remap) s_remap_seen = 1;
@@ -7651,7 +7711,7 @@ index 21c96c9..6ba5d36 100644
  
      flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
      if (texpage != 0x8000 && !foreign) flush_pack_if_sampling(base_x, base_y, depth & 3, clut_bank ? base_x : clut_x, clut_bank ? base_y : clut_y);  /* flushes batch iff it must pack */
-@@ -4383,7 +4469,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4383,7 +4513,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              vp->tpage[0] = (uint16_t)base_x; vp->tpage[1] = (uint16_t)base_y;
              vp->clut[0] = clut_x;            vp->clut[1] = clut_y;
              for (int k = 0; k < 4; k++) vp->limits[k] = (uint8_t)lim[k];   /* 0..255 */
@@ -7660,7 +7720,7 @@ index 21c96c9..6ba5d36 100644
              vp->drs[2] = (uint8_t)(semi >= 0 ? semi + 1 : 0); vp->drs[3] = (uint8_t)((s_hw_valid && !rawtex && !remap) ? 1 + s_hs_noemit : 0);
              vp->wp[0] = s_hw_valid ? s_hw[i*3+0] : 0.0f; vp->wp[1] = s_hw_valid ? s_hw[i*3+1] : 0.0f; vp->wp[2] = s_hw_valid ? s_hw[i*3+2] : 0.0f;
              vp->wn[0] = s_hn_valid ? s_hn[i*3+0] : 0.0f; vp->wn[1] = s_hn_valid ? s_hn[i*3+1] : 0.0f; vp->wn[2] = s_hn_valid ? s_hn[i*3+2] : 0.0f;
-@@ -4616,7 +4702,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
+@@ -4616,7 +4746,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
                                                        native-wide CPU present path + gr_scale() callers
                                                        need the true scale — the FBO-direct present is
                                                        unaffected since it never reads gr_scale()) */
@@ -7669,7 +7729,7 @@ index 21c96c9..6ba5d36 100644
  static int  glb_texture_filter(void) { return s_tex_filter; }
  
  static void glb_set_semi_transparency(int e, int m) { s_semi_en = e; s_semi_mode = m & 3; sw_set_semi_transparency(e, m); }
-@@ -4712,7 +4798,7 @@ static void glb_set_draw_offset(int x,int y) {
+@@ -4712,7 +4842,7 @@ static void glb_set_draw_offset(int x,int y) {
   * SW @ 1× for authority, then GPU @ s_scale for present quality. */
  /* The sub-pixel / perspective override describes exactly one triangle; drop it
   * once that triangle has been submitted so a later prim can never inherit it. */
@@ -7678,7 +7738,35 @@ index 21c96c9..6ba5d36 100644
  
  static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col) {
      s_lm_untex++; if (s_hw_valid) s_lm_untex_w++;
-@@ -5836,7 +5922,7 @@ static int init_gpu_raster(void) {
+@@ -5136,6 +5266,7 @@ static inline uint64_t cl_mix(uint64_t h, uint64_t v) {
+ static uint32_t sh_classify_tri(const float *w, uint32_t *mask) {
+     if (s_cl_on < 0) { const char *e = getenv("PSX_SHADOW_CLASSIFY"); s_cl_on = !e ? 1 : e[0] == '0' ? 0 : (e[0] == '2' || e[0] == '3') ? e[0] - '0' : 1; }
+     if (!s_cl_on || !s_cl_have_mesh || !s_sh_chunks) return 0u;
++    if (s_sh_mode == 3) return 0u;   /* the classes are a point light's: a blurred edge reaches past them */
+     const float tile = (float)(s_sh_tile ? s_sh_tile : 512);
+     uint32_t m = *mask, nosh = 0u;
+     double R[9]; int snapped = -1;   /* -1 not tried yet, 0 no, 1 exact corners */
+@@ -5630,7 +5761,7 @@ static void sh_upload_uniforms(void) {
+      * PSX_SHADOW_XMAX, 0..16, default 2). */
+     static int xmax = -1;
+     if (xmax < 0) { const char *e = getenv("PSX_SHADOW_XMAX"); xmax = e ? atoi(e) : 2; if (xmax < 0 || xmax > 16) xmax = 2; }
+-    p_glUniform1i(s_uShMode, s_sh_mode == 0 ? 0 : s_sh_mode == 2 ? 2 : 1);
++    p_glUniform1i(s_uShMode, s_sh_mode);
+     p_glUniform1i(s_uShXmax, xmax);
+     /* Hits this close to the receiver are its own surface (developer
+      * PSX_SHADOW_XMARGIN="units fraction"). */
+@@ -5638,8 +5769,8 @@ static void sh_upload_uniforms(void) {
+     if (xm[0] < 0) { xm[0] = 1.5f; xm[1] = 0.0005f; const char *e = getenv("PSX_SHADOW_XMARGIN"); if (e) sscanf(e, "%f %f", &xm[0], &xm[1]); }
+     p_glUniform2f(s_uShXm, xm[0], xm[1]);
+     /* Cost thresholds (developer PSX_SHADOW_Q="skip exact - allowance"). */
+-    static float q[4] = { -1, 0, 0, 0 };   /* skip, exact, (unused), flat-face allowance (units) */
+-    if (q[0] < 0) { q[0] = 0.0f; q[1] = 0.03f; q[2] = 4.0f; q[3] = 0.0f; const char *e = getenv("PSX_SHADOW_Q"); if (e) sscanf(e, "%f %f %f %f", &q[0], &q[1], &q[2], &q[3]); }
++    static float q[4] = { -1, 0, 0, 0 };   /* skip, exact, half a light's size for SOFT (units), flat-face allowance (units) */
++    if (q[0] < 0) { q[0] = 0.0f; q[1] = 0.03f; q[2] = 200.0f; q[3] = 0.0f; const char *e = getenv("PSX_SHADOW_Q"); if (e) sscanf(e, "%f %f %f %f", &q[0], &q[1], &q[2], &q[3]); }
+     p_glUniform4f(s_uShQ, q[0], q[1], q[2], q[3]);
+     p_glUniform4fv(s_uShLw, SH_SLOTS, s_sh_lw);
+     s_sh_dirty = 0;
+@@ -5836,7 +5967,7 @@ static int init_gpu_raster(void) {
          char nvdef[128], nvdef1[128];
          /* D41AC developer PSX_EMITTER_VIEW=1: tint what the emitter test catches; 2: the raw texel. */
          const char *emv = getenv("PSX_EMITTER_VIEW");
@@ -7687,7 +7775,7 @@ index 21c96c9..6ba5d36 100644
          snprintf(nvdef, sizeof nvdef, "#define NV_REMAP 0\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(nvdef1, sizeof nvdef1, "#define NV_REMAP 1\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(def, sizeof def, "#define SH_EXACT %d\n#define SH_SHADOWS %d\n#define SH_LIGHTS %d\n#define SH_REF %d\n#define SH_CLV %d\n%s", lv < 1, lv < 2, lv < 3, rf && rf[0] == '1',
-@@ -6984,6 +7070,11 @@ static void gl_perf_init(void) {
+@@ -6984,6 +7115,11 @@ static void gl_perf_init(void) {
      {
          const char *enabled = getenv("PSX_GL_PERF");
          if (enabled && enabled[0] == '0') return;
@@ -7699,7 +7787,7 @@ index 21c96c9..6ba5d36 100644
      }
      if (!p_glGenQueries || !p_glBeginQuery || !p_glEndQuery || !p_glGetQueryObjectui64v) return;
      p_glGenQueries(GLPERF_NBUF, s_pf_scene_q);
-@@ -8386,7 +8477,9 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
+@@ -8386,7 +8522,9 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
  /* Copy a displayed-frame rect (native coords) of the current present path into
   * an rp texture. y is the top of the band to copy. */
  static int rp_copy_band_body(int slot, int y);
@@ -7710,7 +7798,7 @@ index 21c96c9..6ba5d36 100644
  static int dev_skip_bits(void) { static int v = -1; if (v < 0) { const char *e = getenv("PSX_GL_DEV_SKIP"); v = e ? atoi(e) : 0; } return v; }
  /* D23V (Time to Kill): a redraw's wide band straight into the cache image:
   * the two margins from the wide surface and the center from the canonical
-@@ -8737,6 +8830,32 @@ int gl_renderer_grab_presented_argb(uint32_t *out, int w, int h) {
+@@ -8737,6 +8875,32 @@ int gl_renderer_grab_presented_argb(uint32_t *out, int w, int h) {
      return 1;
  }
  static int s_rp_div = 1;
@@ -7743,7 +7831,7 @@ index 21c96c9..6ba5d36 100644
  void gl_renderer_set_replay_divisor(int d) { s_rp_div = d < 1 ? 1 : d > 16 ? 16 : d; }
  int gl_renderer_replay_divisor(void) { return s_rp_div; }
  static void rp_present_slot(int slot) {
-@@ -8962,11 +9081,17 @@ static double rp_present_hz(void) {
+@@ -8962,11 +9126,17 @@ static double rp_present_hz(void) {
      if (target < 1.0) target = s_rp_source_hz > 0.0 ? s_rp_source_hz : 60.0;
      /* Plugin-chosen divisor (late camera pacing): present every d-th display
       * period, evenly, when fresh images cannot keep up with every refresh. */
@@ -7762,7 +7850,7 @@ index 21c96c9..6ba5d36 100644
  /* The window is in front again. The display may be driven another way than
   * before (the compositor in between or not), so the next measured blank is
   * taken as it is; a quarter of the way each time needs many of them. Until
-@@ -9020,6 +9145,7 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9020,6 +9190,7 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
      if (!s_rp_valid[0] && !(s_rp_real_blind && s_rp_last_disp_y >= 0)) return 0;
      psx_rt_poll();   /* images the render thread finished (D17AW) */
      uint64_t f = SDL_GetPerformanceFrequency();
@@ -7770,7 +7858,7 @@ index 21c96c9..6ba5d36 100644
      const double target = rp_present_hz();
      uint64_t period = (uint64_t)((double)f / target);
      if (period == 0) return 0;
-@@ -9069,9 +9195,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9069,9 +9240,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              s_rp_replays++;
          }
      }
@@ -7802,7 +7890,7 @@ index 21c96c9..6ba5d36 100644
      do s_rp_next_deadline += period; while (s_rp_next_deadline <= now);
      /* Time to Kill D17BH: with vsync the panel's refresh and this wall-clock
       * cadence are two clocks. A swap that waited over 1 ms returned at a
-@@ -9083,27 +9231,56 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9083,27 +9276,56 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
       * late present costs only its own refresh, never a chain of waits. */
      s_rp_last_present_t = SDL_GetPerformanceCounter();
      if (s_swap_interval != 0 && s_rp_host_hz >= 1.0) {
@@ -7866,7 +7954,7 @@ index 21c96c9..6ba5d36 100644
              /* Time to Kill D23AG: a fixed rate whose period is a whole number
               * of refreshes (FRAME RATE 60 on a 180 or 120 Hz panel, 90 on
               * 180) presents every that many refreshes. It used to present at
-@@ -9111,7 +9288,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9111,7 +9333,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              const double ratio = s_rp_host_hz / target;
              const double whole = floor(ratio + 0.5);
              if (whole > (double)step && fabs(ratio - whole) <= 0.02 * whole) step = (uint64_t)whole;
@@ -7920,7 +8008,7 @@ index 21c96c9..6ba5d36 100644
          }
      }
      return s_rp_next_deadline;
-@@ -9791,7 +10013,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
+@@ -9791,7 +10058,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
          gs_use_prog(s_ml_prog);
          p_glUniform1i(s_ml_uAtlas, 0);
          p_glUniform1f(s_ml_uShift, 0.5f / (float)S - 1.0f / 64.0f);
@@ -7929,7 +8017,7 @@ index 21c96c9..6ba5d36 100644
          gs_bind_vao(s_ml_vao);
          p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_ml_vbo);
          p_glBufferData(PSXGL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * 3 * 12 * sizeof(float)), verts, PSXGL_STREAM_DRAW);
-@@ -10420,6 +10642,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
+@@ -10420,6 +10687,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
      s_mv_draws++;
  }
  
@@ -7938,7 +8026,7 @@ index 21c96c9..6ba5d36 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10427,6 +10651,9 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10696,9 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
@@ -7948,7 +8036,7 @@ index 21c96c9..6ba5d36 100644
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10542,6 +10769,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10814,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);
@@ -7956,7 +8044,7 @@ index 21c96c9..6ba5d36 100644
              gs_window();
              gl_draw_movie(ww, wh, 1);     /* D18F: a console preview, over the menu and the tint */
              {
-@@ -11060,6 +11288,26 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
+@@ -11060,6 +11333,26 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
          s_last_dw = g_wide_w; s_last_dh = disp_h;
          return 1;
      }
@@ -9974,13 +10062,20 @@ index 5e3df6b..4a088f8 100644
              SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
              SDL_GL_MakeCurrent(main_win, main_ctx);   /* share with the emulation context */
 diff --git a/runtime/src/shadow_mesh.c b/runtime/src/shadow_mesh.c
-index 1ba6e57..a285200 100644
+index 1ba6e57..6ff98a3 100644
 --- a/runtime/src/shadow_mesh.c
 +++ b/runtime/src/shadow_mesh.c
-@@ -69,6 +69,36 @@ int g_psx_shadow_edges = 1;
+@@ -64,11 +64,41 @@ int psx_shadow_mesh_take(uint32_t have, uint32_t *gen, float **xyz, uint32_t *nt
+ }
+ /* D41F1: SHADOW EDGES, a setting rather than part of the image: every renderer
+  * instance of this process (not copied per render thread) reads it. */
+-int g_psx_shadow_edges = 1;
++int g_psx_shadow_edges = 1;   /* 0 one texel, 1 exact, 2 exact everywhere, 3 soft */
+ /* D41AD: LIGHTING ENHANCED's budget programs (gpu_gl_renderer.c tex_prog_pick). */
  int g_psx_light_budget = 0;
  void psx_mod_gpu_set_light_budget(int on) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_light_budget, on ? 1 : 0, __ATOMIC_RELAXED); }
- void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
+-void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
++void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 3 ? 3 : smooth, __ATOMIC_RELAXED); }
 +/* Picture options a title's menu changes while the game runs, for every
 + * renderer instance of this process: [0] antialiasing, [1] ambient occlusion,
 + * [2] CRT filter. -1: not set, the launch environment decides (PSX_AA,

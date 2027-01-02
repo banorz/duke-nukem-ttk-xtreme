@@ -520,7 +520,7 @@ std::vector<Screen> make_screens() {
         // and breakable lamps); the stored values stay smooth/simple. D41R: OFF
         // ("off") draws no live shadow maps (light_shadows.inc shadows_on).
         {"LIVE SHADOWS",Section::Controls,"shadow_edges","DNTTK_SHADOW_EDGES",true,"FROM BLASTS AND FLICKERING LAMPS. STEADY LAMPS ARE BAKED IN",
-         {{"SHARP","smooth","\"smooth\""},{"SIMPLE","simple","\"simple\""},{"OFF","off","\"off\""}},0},
+         {{"SOFT","smooth","\"smooth\""},{"SIMPLE","simple","\"simple\""},{"OFF","off","\"off\""}},0},
         // D41S: Quake-style effects for LIVE SHADOWS OFF (near_clip.cpp model_shade, scene_glows).
         {"MODEL SHADOWS",Section::Controls,"model_shadows","DNTTK_MODEL_SHADOWS",true,"WITH LIVE SHADOWS OFF: SHADOWS SHAPED LIKE EACH ENEMY, OR ROUND",
          {{"SHAPE","on","\"on\""},{"ROUND","round","\"round\""},{"OFF","off","\"off\""}},0},

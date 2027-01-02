@@ -50,7 +50,9 @@ template<unsigned N> struct LightViewN {uint32_t n=0;float amb=1;bool smooth=tru
     // each lamp's current color (its channel light), bake_n 0 when no bake.
     uint32_t bake_n=0;float bake_gain=1;float bake_rgb[PSX_MOD_BAKE_LAMPS*3];
     // D41S: glow sources (rounds and bolts in flight, flames): x y z, reach, r g b, kind (0 round, 1 flame).
-    uint32_t ng=0;float glow[16*8];};
+    uint32_t ng=0;float glow[16*8];
+    // Overkill: lamps that can be seen as lamps (gpu_ssr.inc halos and glints): x y z, halo radius, r g b, 0.
+    uint32_t nseen=0;float seen[PSX_MOD_SCENE_LAMPS*8];};
 static constexpr unsigned light_stage_max=64;
 using LightView=LightViewN<PSX_MOD_MAX_LIGHTS>;
 using LightStage=LightViewN<light_stage_max>;
@@ -361,6 +363,7 @@ static int lamp_bake_d41p(uint8_t* cand,unsigned lamp0,unsigned lamp1);      // 
 static float lamp_bake_published_reach(unsigned lamp);                      // D41M (lamp_bake.inc)
 static PSX_RL unsigned level_lamps_out_index[PSX_MOD_MAX_LIGHTS];   // D41M: level_lamps_publish's lights, by lamp
 PSX_RL_COPY(level_lamps_out_index)
+static bool level_lamp_in_sight(unsigned i);   // level_lights.inc: something stands there that shines
 static void lamp_bake_tick();
 static std::atomic<int> lamp_bake_override{-1};   // D41M console (lamp_bake.inc)
 static void shadow_mesh_tick();
@@ -451,6 +454,24 @@ static void lights_publish() {
     for(unsigned i=0;i<scene0;++i) add_glow(v.l[i],0);
     for(unsigned i=fire0;i<fire0+light_fire_count && i<v.n;++i) add_glow(v.l[i],1);
     if(static const bool tr=std::getenv("DNTTK_D41S_TRACE")!=nullptr;tr && v.ng) {static unsigned k;if(k++%30==0) std::fprintf(stderr,"[TTK d41s] publish: %u glow sources (%u in flight, %u flames)\n",v.ng,scene0,light_fire_count);}
+    // Overkill: what halos and glints may come from. A lamp whose place was
+    // estimated from a room's vertex light ("scan room"), daylight and a stage
+    // light have nothing there to be seen. Nearest to Duke first.
+    v.nseen=0;
+    {
+        struct Seen {double d;unsigned i;};Seen s[light_stage_max];unsigned k=0;
+        for(unsigned i=0;i<v.n;++i) {
+            if(i>=fire0+light_fire_count) break;   // flashes and blasts light a wall, they do not hang in the air
+            if(i>=scene0 && i<lamps_end && !level_lamp_in_sight(level_lamps_out_index[i-scene0])) continue;
+            const double dx=v.l[i].x-(double)(int32_t)psx_mod_read_word(player+4),dy=v.l[i].y-(double)(int32_t)psx_mod_read_word(player+8),dz=v.l[i].z-(double)(int32_t)psx_mod_read_word(player+12);
+            s[k++]={dx*dx+dy*dy+dz*dz,i};
+        }
+        std::sort(s,s+k,[](const Seen& a,const Seen& b){return a.d<b.d;});
+        for(unsigned j=0;j<k && j<PSX_MOD_SCENE_LAMPS;++j) {
+            const PSXModLight& l=v.l[s[j].i];float* g=&v.seen[8*v.nseen++];
+            g[0]=l.x;g[1]=l.y;g[2]=l.z;g[3]=std::clamp(l.radius*0.08f,120.0f,520.0f);g[4]=l.r;g[5]=l.g;g[6]=l.b;g[7]=0;
+        }
+    }
     const int d41p=lamp_bake_d41p(cand,scene0,lamps_end);
     shadows_assign(v,cand);
     lamp_bake_levels(v,scene0,lamps_end);   // D41M: after the slots (it marks the baked lamps)
@@ -507,6 +528,7 @@ static void lights_publish() {
     out.nsh=v.nsh;std::copy(v.sh,v.sh+v.nsh,out.sh);
     out.bake_n=v.bake_n;out.bake_gain=v.bake_gain;std::memcpy(out.bake_rgb,v.bake_rgb,sizeof out.bake_rgb);
     out.ng=v.ng;std::memcpy(out.glow,v.glow,sizeof out.glow);
+    out.nseen=v.nseen;std::memcpy(out.seen,v.seen,sizeof out.seen);
     light_view=out;
 }
 
@@ -768,6 +790,14 @@ static void lights_upload(bool valid,const double m[9],const double eye[3]) {
         for(int i=0;i<9;++i) v12[i]=(float)m[i];
         for(int i=0;i<3;++i) v12[9+i]=(float)eye[i];
         psx_mod_gpu_set_view(v12);
+        float s[8+PSX_MOD_SCENE_LAMPS*8]={};
+        for(int i=0;i<3;++i) s[i]=(float)((double)(int32_t)psx_mod_read_word(player+4+4*i)-eye[i]);
+        const unsigned k=lights_enabled() ? std::min<unsigned>(light_view.nseen,PSX_MOD_SCENE_LAMPS) : 0;
+        for(unsigned j=0;j<k;++j) {
+            std::memcpy(s+8+8*j,light_view.seen+8*j,8*sizeof(float));
+            for(int i=0;i<3;++i) s[8+8*j+i]=(float)(light_view.seen[8*j+i]-eye[i]);
+        }
+        psx_mod_gpu_scene_item(0,s,(int)(8+8*k));
     } else psx_mod_gpu_set_view(nullptr);
     if(valid && m && eye) {
         for(int i=0;i<9;++i) psx_mod_gpu_set_post(10+i,(int)std::lround(m[i]*10000));

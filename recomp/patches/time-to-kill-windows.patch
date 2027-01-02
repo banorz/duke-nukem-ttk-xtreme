@@ -221,7 +221,7 @@ index 0000000..89e033a
 +#endif /* _WIN32 || __ANDROID__ */
 +#endif
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
-index 0de3bb5..75e7b22 100644
+index 0de3bb5..ec0d2e8 100644
 --- a/runtime/include/mod_plugins.h
 +++ b/runtime/include/mod_plugins.h
 @@ -458,6 +458,9 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
@@ -234,7 +234,7 @@ index 0de3bb5..75e7b22 100644
  int psx_mod_gpu_host_vertex_mode(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage, uint32_t mode);
  /* Time to Kill D41A (dynamic lighting): the world-space position of a host
   * vertex just described with one of the calls above (same addr and word),
-@@ -496,6 +499,10 @@ int psx_mod_gpu_host_vertex_world_normal_surface(uint32_t addr, uint32_t word, f
+@@ -496,6 +499,19 @@ int psx_mod_gpu_host_vertex_world_normal_surface(uint32_t addr, uint32_t word, f
  #define PSX_MOD_MAX_LIGHTS 32
  typedef struct { float x, y, z, radius, r, g, b, flags; } PSXModLight;
  void psx_mod_gpu_set_lights(const PSXModLight *lights, int n, float ambient);
@@ -242,10 +242,19 @@ index 0de3bb5..75e7b22 100644
 + * world-to-view terms (rows right, down, forward; any one scale) and the eye
 + * in the world. Travels with the image like its lights. NULL: no view. */
 +void psx_mod_gpu_set_view(const float *v12);
++/* Overkill: more of this image's scene for the same pass, after its view.
++ * kind 0: Duke's place (x y z) and 5 zeros, then 8 floats for each lamp that
++ * can be seen as one (x y z, halo radius, r g b, 0), at most
++ * PSX_MOD_SCENE_LAMPS. kind 1: one piece of a level water surface (its
++ * surface's number, x0, z0, x1, z1, y); pieces of one surface join. Places
++ * are relative to the eye, in the world's axes. */
++#define PSX_MOD_SCENE_LAMPS 16
++#define PSX_MOD_SCENE_WATERS 16
++void psx_mod_gpu_scene_item(int kind, const float *v, int n);
  /* Time to Kill D41F (shadows): a light whose flags carry a shadow slot
   * (flags = wrap bit 1 + 2 * (slot + 1)) is stopped by the shadow mesh: the
   * renderer keeps a cube depth map per slot, rendered from the light's world
-@@ -516,6 +523,16 @@ void psx_mod_gpu_set_shadows(const PSXModShadow *s, int n);
+@@ -516,6 +532,16 @@ void psx_mod_gpu_set_shadows(const PSXModShadow *s, int n);
   * shape of the occluding triangles, anti-aliased), 0 simple (one texel),
   * 2 reference (developer: the exact test at every pixel). */
  void psx_mod_gpu_set_shadow_edges(int smooth);
@@ -750,6 +759,18 @@ index fdef2b6..d9f4ba0 100644
  
      uint32_t idx = (uint32_t)(s_frame_count % FRAME_HISTORY_CAP);
      PSXFrameRecord *r = &s_frame_history[idx];
+diff --git a/runtime/src/frame_pacing.c b/runtime/src/frame_pacing.c
+index 4112275..a9cabba 100644
+--- a/runtime/src/frame_pacing.c
++++ b/runtime/src/frame_pacing.c
+@@ -131,6 +131,7 @@ void frame_pacer_wait(FramePacer *p, double period_ms) {
+         now >= p->next_deadline + period * FRAME_PACER_CATCHUP_MAX_PERIODS) {
+         /* First frame, or sustained slowness beyond the catch-up window:
+          * re-anchor (forgive the debt). */
++        if (p->next_deadline) note_slack(0, freq);
+         p->next_deadline = now + period;
+         return;
+     }
 diff --git a/runtime/src/gl_remote.c b/runtime/src/gl_remote.c
 new file mode 100644
 index 0000000..5772393
@@ -3685,7 +3706,7 @@ index 0000000..dfc5639
 +    }
 +}
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index 3851b80..b6a1be1 100644
+index 3851b80..4f166f2 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
 @@ -3637,6 +3637,7 @@ extern void gl_set_host_depth(int mode, const float *z);
@@ -3696,7 +3717,7 @@ index 3851b80..b6a1be1 100644
  extern void gl_set_host_clut_bank(int on);   /* D08A46 */
  extern void gl_set_host_world(int enabled, const float *w, const float *n);
  extern void gl_set_host_surface(uint32_t surf);   /* D41M */
-@@ -3744,6 +3745,15 @@ void psx_mod_gpu_set_lights(const PSXModLight *lights, int n, float ambient) {
+@@ -3744,6 +3745,23 @@ void psx_mod_gpu_set_lights(const PSXModLight *lights, int n, float ambient) {
      if (!host_light_backend()) return;
      gl_set_lights(lights, n, ambient);
  }
@@ -3709,10 +3730,18 @@ index 3851b80..b6a1be1 100644
 +    if (!host_light_backend()) return;
 +    gl_set_view(v12);
 +}
++extern void render_replay_record_scene(int kind, const float *v, int n);
++extern void gl_scene_item(int kind, const float *v, int n);
++void psx_mod_gpu_scene_item(int kind, const float *v, int n) {
++    if (!v || n < 1 || n > 8 + PSX_MOD_SCENE_LAMPS * 8) return;
++    if (g_render_replay_record) { render_replay_record_scene(kind, v, n); return; }
++    if (!host_light_backend()) return;
++    gl_scene_item(kind, v, n);
++}
  /* D41F: the image's shadowed lights (before its psx_mod_gpu_set_lights). */
  extern void render_replay_record_shadows(const PSXModShadow *s, int n);
  extern void gl_set_shadows(const void *s, int n);
-@@ -3776,7 +3786,7 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
+@@ -3776,7 +3794,7 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
  /* Time to Kill D08A44: an explicit mode word (mod_plugins.h). */
  int psx_mod_gpu_host_vertex_mode(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage, uint32_t mode) {
      if ((mode & 3u) == 3u) mode &= ~3u;
@@ -3721,7 +3750,7 @@ index 3851b80..b6a1be1 100644
  }
  int psx_mod_gpu_host_vertex_depth_only(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage) {
      return host_vertex_mode(addr, word, x16, y16, z, u, v, depth_z, coverage, 2);
-@@ -3852,6 +3862,7 @@ static int host_precise_triangle(const int idx[3], const int32_t vx[3], const in
+@@ -3852,6 +3870,7 @@ static int host_precise_triangle(const int idx[3], const int32_t vx[3], const in
      gl_set_host_coverage(fminf(e[0]->coverage, fminf(e[1]->coverage, e[2]->coverage)));
      gl_set_host_bank((e[0]->depth_mode & e[1]->depth_mode & e[2]->depth_mode & 4) != 0);
      gl_set_host_remap((e[0]->depth_mode & e[1]->depth_mode & e[2]->depth_mode & 8) != 0);   /* D08A44 */
@@ -7436,7 +7465,7 @@ index 0000000..eb18991
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec, dev_idle};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 21c96c9..06e0098 100644
+index 21c96c9..6ba5d36 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -1,5 +1,6 @@
@@ -7470,15 +7499,36 @@ index 21c96c9..06e0098 100644
  /* Time to Kill D08A46: this triangle's palette is in the title's second bank,
   * its texels in VRAM (gpu.c host vertex mode bit 16; v_depth +8). */
  static int s_host_clut_bank = 0;
-@@ -1028,6 +1039,15 @@ static void light_mask_prepare(void);   /* D23O */
+@@ -1028,6 +1039,36 @@ static void light_mask_prepare(void);   /* D23O */
  static uint32_t sh_classify_tri(const float *w, uint32_t *mask);   /* D41F2 */
  static void sh_classify_stats(void);
  static void bk_take(void);
 +/* Overkill: the view of the image this instance is drawing (gpu_ssr.inc). */
 +static float s_view[12];
 +static int s_view_ok = 0;
++static float s_scene[8 + PSX_MOD_SCENE_LAMPS * 8], s_scene_water[PSX_MOD_SCENE_WATERS * 8];
++static int s_scene_lamps = -1, s_scene_waters = 0;   /* lamps -1: nothing said about this image */
++void gl_scene_item(int kind, const float *v, int n) {
++    if (kind == 0 && n >= 8) {
++        if (n > (int)(sizeof s_scene / sizeof *s_scene)) n = (int)(sizeof s_scene / sizeof *s_scene);
++        memcpy(s_scene, v, sizeof(float) * (size_t)n);
++        s_scene_lamps = (n - 8) / 8;
++    } else if (kind == 1 && n == 6) {
++        float *w = NULL;
++        for (int i = 0; i < s_scene_waters && !w; i++) if (s_scene_water[i * 8 + 5] == v[0]) w = &s_scene_water[i * 8];
++        if (w) {
++            if (v[1] < w[0]) w[0] = v[1];
++            if (v[2] < w[1]) w[1] = v[2];
++            if (v[3] > w[2]) w[2] = v[3];
++            if (v[4] > w[3]) w[3] = v[4];
++        } else if (s_scene_waters < PSX_MOD_SCENE_WATERS) {
++            w = &s_scene_water[8 * s_scene_waters++];
++            w[0] = v[1]; w[1] = v[2]; w[2] = v[3]; w[3] = v[4]; w[4] = v[5]; w[5] = v[0]; w[6] = w[7] = 0.f;
++        }
++    }
++}
 +void gl_set_view(const float *v) {
-+    s_view_ok = 0;
++    s_view_ok = 0; s_scene_lamps = -1; s_scene_waters = 0;
 +    if (!v) return;
 +    memcpy(s_view, v, sizeof s_view);
 +    for (int i = 0; i < 9; i++) if (v[i] != 0.f) s_view_ok = 1;
@@ -7486,7 +7536,7 @@ index 21c96c9..06e0098 100644
  void gl_set_lights(const void *lights, int n, float ambient) {
      const GLLightIn *l = (const GLLightIn *)lights;
      const int stall = psx_stall_enter(PSX_STALL_UPLOAD);
-@@ -2374,7 +2394,7 @@ static const char *TEX_FS =
+@@ -2374,7 +2415,7 @@ static const char *TEX_FS =
      "uniform int u_semimode;  /* PS1 blend mode; drives dual-source factors */\n"
      "uniform ivec4 u_twin;    /* texture window: mask_x, mask_y, off_x, off_y */\n"
      "uniform int u_maskset;   /* GP0(E6h) set-mask: OR bit15 into output */\n"
@@ -7495,7 +7545,7 @@ index 21c96c9..06e0098 100644
      "uniform float u_shift;\n"
      "int vram_at(int x, int y){\n"
      "  if ((v_depth & 4) != 0) return int(texelFetch(u_foreign, ivec2(x & 1023, y & 511), 0).r);\n"
-@@ -2420,11 +2440,43 @@ static const char *TEX_FS =
+@@ -2420,11 +2461,43 @@ static const char *TEX_FS =
      "   * AND this prim's packet carried full GTE projection provenance, so the\n"
      "   * default is the PS1's affine (noperspective) mapping. */\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -7539,7 +7589,7 @@ index 21c96c9..06e0098 100644
      "  } else {\n"
      "    /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base\n"
      "     * (cutout + STP authority), the neighbours lie toward the sub-texel\n"
-@@ -2438,6 +2490,10 @@ static const char *TEX_FS =
+@@ -2438,6 +2511,10 @@ static const char *TEX_FS =
      "    float fx = uv.x - float(iu) - 0.5, fy = uv.y - float(iv) - 0.5;\n"
      "    int sx = fx < 0.0 ? -1 : 1, sy = fy < 0.0 ? -1 : 1;\n"
      "    fx = abs(fx); fy = abs(fy);\n"
@@ -7550,7 +7600,7 @@ index 21c96c9..06e0098 100644
      "    int c00 = fetch_texel(iu, iv);\n"
      "    if (c00 == 0) discard;\n"
      "    int c10 = fetch_texel(iu + sx, iv);\n"
-@@ -2462,7 +2518,15 @@ static const char *TEX_FS =
+@@ -2462,7 +2539,15 @@ static const char *TEX_FS =
      "  }\n"
      "  if (u_semipass == 1 && stp == 1) discard;\n"
      "  if (u_semipass == 2 && stp == 0) discard;\n"
@@ -7567,7 +7617,7 @@ index 21c96c9..06e0098 100644
      "#if SH_LIGHTS\n"
      "    if (v_lit != 0 && (u_nlights > 0 || u_amb != 1.0 || (u_bk_on != 0 && v_surf != 0u))) {\n"
      "      /* D41D: emitter texels (bright and strongly colored: sign letters,\n"
-@@ -2479,13 +2543,13 @@ static const char *TEX_FS =
+@@ -2479,13 +2564,13 @@ static const char *TEX_FS =
      "      /* D41AC developer view (PSX_EMITTER_VIEW=1): the emitter test's catch,\n"
      "       * magenta on the world, green on models (shading normals), over gray;\n"
      "       * 2: the texel itself, unlit. */\n"
@@ -7583,7 +7633,7 @@ index 21c96c9..06e0098 100644
      /* Time to Kill D08A44: Duke 3D's night-vision look for a creature (its
       * palette 6 at shade 0): no light or shade, the texel's luminance inverted
       * onto a pale-lime ramp, so dark texels glow brightest. */
-@@ -2552,7 +2616,7 @@ static const char *ZPRE_FS =
+@@ -2552,7 +2637,7 @@ static const char *ZPRE_FS =
      "void main(){\n"
      "  if (v_coverage < 1.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056,0.00583715)))) >= v_coverage) discard;\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -7592,7 +7642,7 @@ index 21c96c9..06e0098 100644
      "    if (fetch_texel(int(floor(uv.x)), int(floor(uv.y))) == 0) discard;\n"
      "  } else {\n"
      "    uv += vec2(u_shift);\n"
-@@ -4267,6 +4331,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4267,6 +4352,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
      if (clut_bank) depth += 8;
      const int remap = texpage != 0x8000 && s_host_remap;   /* D08A44 */
      if (remap) s_remap_seen = 1;
@@ -7600,7 +7650,7 @@ index 21c96c9..06e0098 100644
  
      flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
      if (texpage != 0x8000 && !foreign) flush_pack_if_sampling(base_x, base_y, depth & 3, clut_bank ? base_x : clut_x, clut_bank ? base_y : clut_y);  /* flushes batch iff it must pack */
-@@ -4383,7 +4448,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4383,7 +4469,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              vp->tpage[0] = (uint16_t)base_x; vp->tpage[1] = (uint16_t)base_y;
              vp->clut[0] = clut_x;            vp->clut[1] = clut_y;
              for (int k = 0; k < 4; k++) vp->limits[k] = (uint8_t)lim[k];   /* 0..255 */
@@ -7609,7 +7659,7 @@ index 21c96c9..06e0098 100644
              vp->drs[2] = (uint8_t)(semi >= 0 ? semi + 1 : 0); vp->drs[3] = (uint8_t)((s_hw_valid && !rawtex && !remap) ? 1 + s_hs_noemit : 0);
              vp->wp[0] = s_hw_valid ? s_hw[i*3+0] : 0.0f; vp->wp[1] = s_hw_valid ? s_hw[i*3+1] : 0.0f; vp->wp[2] = s_hw_valid ? s_hw[i*3+2] : 0.0f;
              vp->wn[0] = s_hn_valid ? s_hn[i*3+0] : 0.0f; vp->wn[1] = s_hn_valid ? s_hn[i*3+1] : 0.0f; vp->wn[2] = s_hn_valid ? s_hn[i*3+2] : 0.0f;
-@@ -4616,7 +4681,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
+@@ -4616,7 +4702,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
                                                        native-wide CPU present path + gr_scale() callers
                                                        need the true scale — the FBO-direct present is
                                                        unaffected since it never reads gr_scale()) */
@@ -7618,7 +7668,7 @@ index 21c96c9..06e0098 100644
  static int  glb_texture_filter(void) { return s_tex_filter; }
  
  static void glb_set_semi_transparency(int e, int m) { s_semi_en = e; s_semi_mode = m & 3; sw_set_semi_transparency(e, m); }
-@@ -4712,7 +4777,7 @@ static void glb_set_draw_offset(int x,int y) {
+@@ -4712,7 +4798,7 @@ static void glb_set_draw_offset(int x,int y) {
   * SW @ 1× for authority, then GPU @ s_scale for present quality. */
  /* The sub-pixel / perspective override describes exactly one triangle; drop it
   * once that triangle has been submitted so a later prim can never inherit it. */
@@ -7627,7 +7677,7 @@ index 21c96c9..06e0098 100644
  
  static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col) {
      s_lm_untex++; if (s_hw_valid) s_lm_untex_w++;
-@@ -5836,7 +5901,7 @@ static int init_gpu_raster(void) {
+@@ -5836,7 +5922,7 @@ static int init_gpu_raster(void) {
          char nvdef[128], nvdef1[128];
          /* D41AC developer PSX_EMITTER_VIEW=1: tint what the emitter test catches; 2: the raw texel. */
          const char *emv = getenv("PSX_EMITTER_VIEW");
@@ -7636,7 +7686,7 @@ index 21c96c9..06e0098 100644
          snprintf(nvdef, sizeof nvdef, "#define NV_REMAP 0\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(nvdef1, sizeof nvdef1, "#define NV_REMAP 1\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(def, sizeof def, "#define SH_EXACT %d\n#define SH_SHADOWS %d\n#define SH_LIGHTS %d\n#define SH_REF %d\n#define SH_CLV %d\n%s", lv < 1, lv < 2, lv < 3, rf && rf[0] == '1',
-@@ -6984,6 +7049,11 @@ static void gl_perf_init(void) {
+@@ -6984,6 +7070,11 @@ static void gl_perf_init(void) {
      {
          const char *enabled = getenv("PSX_GL_PERF");
          if (enabled && enabled[0] == '0') return;
@@ -7648,7 +7698,7 @@ index 21c96c9..06e0098 100644
      }
      if (!p_glGenQueries || !p_glBeginQuery || !p_glEndQuery || !p_glGetQueryObjectui64v) return;
      p_glGenQueries(GLPERF_NBUF, s_pf_scene_q);
-@@ -8386,7 +8456,9 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
+@@ -8386,7 +8477,9 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
  /* Copy a displayed-frame rect (native coords) of the current present path into
   * an rp texture. y is the top of the band to copy. */
  static int rp_copy_band_body(int slot, int y);
@@ -7659,7 +7709,46 @@ index 21c96c9..06e0098 100644
  static int dev_skip_bits(void) { static int v = -1; if (v < 0) { const char *e = getenv("PSX_GL_DEV_SKIP"); v = e ? atoi(e) : 0; } return v; }
  /* D23V (Time to Kill): a redraw's wide band straight into the cache image:
   * the two margins from the wide surface and the center from the canonical
-@@ -8967,6 +9039,12 @@ static double rp_present_hz(void) {
+@@ -8737,6 +8830,32 @@ int gl_renderer_grab_presented_argb(uint32_t *out, int w, int h) {
+     return 1;
+ }
+ static int s_rp_div = 1;
++/* Overkill: presents are made on the emulation thread, and with the graphics
++ * card busy (another program's work, say) each one holds it in the swap. Many
++ * of them then slow the game itself: the camera stays smooth while enemies
++ * crawl. When the game has no time left over, every s_rp_auto-th picture is
++ * shown instead, down to about 45 a second; it comes back when there is room,
++ * more slowly each time that was too soon. PSX_PRESENT_YIELD=0: never. */
++static int s_rp_auto = 1;
++static int rp_div_now(void) { return s_rp_div * s_rp_auto; }
++static void rp_auto_update(uint64_t now, uint64_t f, double full_hz) {
++    static int on = -1, low = 0; static uint64_t last = 0, since = 0, lowered = 0; static double hold = 10.0;
++    if (on < 0) { const char *e = getenv("PSX_PRESENT_YIELD"); on = !(e && e[0] == '0'); }
++    if (!on || (last && now - last < f / 5u)) return;
++    last = now;
++    const double slack = frame_pacer_slack_ms();
++    int most = (int)(full_hz / 45.0); if (most < 1) most = 1;
++    if (s_rp_auto > most) s_rp_auto = most;
++    low = slack < (lowered && now - lowered < 6u * f ? 1.5 : 0.4) ? low + 1 : 0;
++    const int trying = lowered && now - lowered < 6u * f;   /* just gone back up: one sign of trouble is enough */
++    if (low >= (trying ? 1 : 2) && s_rp_auto < most) {
++        if (trying) hold = hold * 2.0 > 160.0 ? 160.0 : hold * 2.0;
++        s_rp_auto++; low = 0; since = now; lowered = 0;
++    } else if (slack > 5.0 && s_rp_auto > 1) {
++        if ((double)(now - since) > hold * (double)f) { s_rp_auto--; since = now; lowered = now; }
++    } else if (s_rp_auto > 1 && slack <= 5.0) since = now;
++    else if (s_rp_auto == 1 && lowered && now - lowered > 60u * f) { hold = 10.0; lowered = 0; }
++}
+ void gl_renderer_set_replay_divisor(int d) { s_rp_div = d < 1 ? 1 : d > 16 ? 16 : d; }
+ int gl_renderer_replay_divisor(void) { return s_rp_div; }
+ static void rp_present_slot(int slot) {
+@@ -8962,11 +9081,17 @@ static double rp_present_hz(void) {
+     if (target < 1.0) target = s_rp_source_hz > 0.0 ? s_rp_source_hz : 60.0;
+     /* Plugin-chosen divisor (late camera pacing): present every d-th display
+      * period, evenly, when fresh images cannot keep up with every refresh. */
+-    return s_rp_div > 1 ? target / (double)s_rp_div : target;
++    return rp_div_now() > 1 ? target / (double)rp_div_now() : target;
+ }
  static int s_rp_grid_on = -1;
  static uint64_t s_rp_anchor_t = 0;   /* when the blank's time was last measured */
  static int s_rp_blank_old = 0;       /* D24W4: measured before the window was away */
@@ -7672,7 +7761,15 @@ index 21c96c9..06e0098 100644
  /* The window is in front again. The display may be driven another way than
   * before (the compositor in between or not), so the next measured blank is
   * taken as it is; a quarter of the way each time needs many of them. Until
-@@ -9069,9 +9147,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9020,6 +9145,7 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+     if (!s_rp_valid[0] && !(s_rp_real_blind && s_rp_last_disp_y >= 0)) return 0;
+     psx_rt_poll();   /* images the render thread finished (D17AW) */
+     uint64_t f = SDL_GetPerformanceFrequency();
++    rp_auto_update(now, f, rp_present_hz() * (double)s_rp_auto);
+     const double target = rp_present_hz();
+     uint64_t period = (uint64_t)((double)f / target);
+     if (period == 0) return 0;
+@@ -9069,9 +9195,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              s_rp_replays++;
          }
      }
@@ -7704,7 +7801,7 @@ index 21c96c9..06e0098 100644
      do s_rp_next_deadline += period; while (s_rp_next_deadline <= now);
      /* Time to Kill D17BH: with vsync the panel's refresh and this wall-clock
       * cadence are two clocks. A swap that waited over 1 ms returned at a
-@@ -9083,26 +9183,55 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9083,27 +9231,56 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
       * late present costs only its own refresh, never a chain of waits. */
      s_rp_last_present_t = SDL_GetPerformanceCounter();
      if (s_swap_interval != 0 && s_rp_host_hz >= 1.0) {
@@ -7760,13 +7857,15 @@ index 21c96c9..06e0098 100644
 -            s_rp_next_deadline = present_grid_next(&s_rp_grid, s_rp_last_present_t);
 -        } else if (refresh && s_rp_grid.blank && s_rp_last_present_t >= s_rp_grid.blank) {
 -            const uint64_t k = (s_rp_last_present_t - s_rp_grid.blank) / refresh;
+-            uint64_t step = s_rp_div > 1 ? (uint64_t)s_rp_div : 1u;
 +            s_rp_next_deadline = present_grid_next(&s_rp_grid, from) - (s_rp_async_clock ? refresh / 4u : 0u);
 +        } else if (refresh && s_rp_grid.blank && (s_rp_async_clock || from >= s_rp_grid.blank)) {
 +            const int64_t k = present_grid_refresh_at(&s_rp_grid, from) - s_rp_grid.number;
-             uint64_t step = s_rp_div > 1 ? (uint64_t)s_rp_div : 1u;
++            uint64_t step = rp_div_now() > 1 ? (uint64_t)rp_div_now() : 1u;
              /* Time to Kill D23AG: a fixed rate whose period is a whole number
               * of refreshes (FRAME RATE 60 on a 180 or 120 Hz panel, 90 on
-@@ -9111,7 +9240,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+              * 180) presents every that many refreshes. It used to present at
+@@ -9111,7 +9288,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              const double ratio = s_rp_host_hz / target;
              const double whole = floor(ratio + 0.5);
              if (whole > (double)step && fabs(ratio - whole) <= 0.02 * whole) step = (uint64_t)whole;
@@ -7820,7 +7919,7 @@ index 21c96c9..06e0098 100644
          }
      }
      return s_rp_next_deadline;
-@@ -9791,7 +9965,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
+@@ -9791,7 +10013,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
          gs_use_prog(s_ml_prog);
          p_glUniform1i(s_ml_uAtlas, 0);
          p_glUniform1f(s_ml_uShift, 0.5f / (float)S - 1.0f / 64.0f);
@@ -7829,7 +7928,7 @@ index 21c96c9..06e0098 100644
          gs_bind_vao(s_ml_vao);
          p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_ml_vbo);
          p_glBufferData(PSXGL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * 3 * 12 * sizeof(float)), verts, PSXGL_STREAM_DRAW);
-@@ -10420,6 +10594,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
+@@ -10420,6 +10642,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
      s_mv_draws++;
  }
  
@@ -7838,7 +7937,7 @@ index 21c96c9..06e0098 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10427,6 +10603,9 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10651,9 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
@@ -7848,7 +7947,7 @@ index 21c96c9..06e0098 100644
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10542,6 +10721,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10769,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);
@@ -7856,7 +7955,7 @@ index 21c96c9..06e0098 100644
              gs_window();
              gl_draw_movie(ww, wh, 1);     /* D18F: a console preview, over the menu and the tint */
              {
-@@ -11060,6 +11240,26 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
+@@ -11060,6 +11288,26 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
          s_last_dw = g_wide_w; s_last_dh = disp_h;
          return 1;
      }
@@ -7885,10 +7984,10 @@ index 21c96c9..06e0098 100644
      pres_record(GL_PRES_WIDE, disp_x, disp_y, g_wide_w, disp_h, lx, ly, lw, lh);
 diff --git a/runtime/src/gpu_post.inc b/runtime/src/gpu_post.inc
 new file mode 100644
-index 0000000..8b9d557
+index 0000000..723d916
 --- /dev/null
 +++ b/runtime/src/gpu_post.inc
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,426 @@
 +/* Post-processing of the presented picture, included by gpu_gl_renderer.c
 + * just before gl_swap_with_osd. Both passes work on a copy of the window, so
 + * they apply to every present path (VRAM, wide, redraw cache, movies) and to
@@ -8238,19 +8337,14 @@ index 0000000..8b9d557
 + * overlays. vivid: a little more contrast and colour. film: softer colour, a
 + * warm cast, gentle contrast. bright: the dark end lifted, for the original
 + * textures' crushed blacks.
-+ * PSX_MOTION_BLUR=on: the picture smears along the way the view turned since
-+ * the last one shown (the turn alone: the title's view rows, gpu_ssr.inc). */
++ * PSX_MOTION_BLUR=on: this pass measures how fast the view turns; the scene
++ * pass (gpu_ssr.inc) smears the world by it, and leaves Duke sharp. */
 +static const char *PP_GRADE_FS =
 +    "#version 330\n"
 +    "in vec2 v_uv; uniform sampler2D u_tex; out vec4 frag;\n"
 +    "uniform vec4 u_g;\n"     /* gamma, contrast, saturation, warmth */
-+    "uniform vec2 u_mb;\n"    /* the smear, in uv */
 +    "void main(){\n"
 +    "  vec3 c = textureLod(u_tex, v_uv, 0.0).rgb;\n"
-+    "  if (dot(u_mb, u_mb) > 0.0) {\n"
-+    "    for (int i = 1; i <= 4; i++) { vec2 o = u_mb * (float(i) / 4.0); c += textureLod(u_tex, v_uv + o, 0.0).rgb + textureLod(u_tex, v_uv - o, 0.0).rgb; }\n"
-+    "    c /= 9.0;\n"
-+    "  }\n"
 +    "  c = pow(max(c, vec3(0.0)), vec3(u_g.x));\n"
 +    "  float l = dot(c, vec3(0.299, 0.587, 0.114));\n"
 +    "  c = mix(vec3(l), c, u_g.z);\n"
@@ -8259,8 +8353,9 @@ index 0000000..8b9d557
 +    "  frag = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
 +    "}\n";
 +static GLuint s_pp_grade_prog = 0;
-+static GLint s_pp_gr_uTex = -1, s_pp_gr_uG = -1, s_pp_gr_uMb = -1;
++static GLint s_pp_gr_uTex = -1, s_pp_gr_uG = -1;
 +extern int g_psx_fx[8], g_psx_view[9];
++extern float g_psx_turn[2];
 +static int pp_fx_mode(int slot, const char *name, int max) {
 +    static int v[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
 +    const int live = __atomic_load_n(&g_psx_fx[slot], __ATOMIC_RELAXED);
@@ -8276,41 +8371,47 @@ index 0000000..8b9d557
 +    static int broken = 0;
 +    const int in_play = __atomic_load_n(&g_psx_bloom_gate, __ATOMIC_RELAXED);
 +    const int color = pp_fx_mode(5, "PSX_COLOR", 3), blur = in_play ? pp_fx_mode(6, "PSX_MOTION_BLUR", 1) : 0;
-+    /* The view's turn since the last present, as a shift of the picture. */
-+    static float last_yaw = 0.f, last_pitch = 0.f; static int have = 0;
-+    float mbx = 0.f, mby = 0.f;
++    /* How fast the view turns, for the scene pass's motion blur: the slope
++     * through the last presents' views. Images are drawn ahead by several
++     * threads, so one view may be an image early or late; the slope is not
++     * moved much by that. */
 +    {
++        enum { N = 8 };
++        static double t[N], yaw[N], pitch[N]; static int n = 0;
 +        const float fx = (float)__atomic_load_n(&g_psx_view[6], __ATOMIC_RELAXED), fy = (float)__atomic_load_n(&g_psx_view[7], __ATOMIC_RELAXED), fz = (float)__atomic_load_n(&g_psx_view[8], __ATOMIC_RELAXED);
 +        const float len = sqrtf(fx * fx + fy * fy + fz * fz);
-+        if (len > 1e-3f) {
-+            const float yaw = atan2f(fx, fz), pitch = asinf(fy / len);
-+            if (have && blur) {
-+                float dy = yaw - last_yaw, dp = pitch - last_pitch;
-+                if (dy > 3.14159265f) dy -= 6.2831853f; else if (dy < -3.14159265f) dy += 6.2831853f;
-+                /* Half the turn (a shutter open half the time), at most 2.5% of the picture. */
-+                const float focal_uv_x = (float)wh * (2.f / 3.f) / (float)ww, focal_uv_y = 2.f / 3.f;
-+                mbx = dy * focal_uv_x * 0.5f; mby = -dp * focal_uv_y * 0.5f;
-+                const float m = sqrtf(mbx * mbx + mby * mby);
-+                if (m > 0.025f) { mbx *= 0.025f / m; mby *= 0.025f / m; }
-+                if (m < 0.0008f) { mbx = 0.f; mby = 0.f; }
++        float turn[2] = { 0.f, 0.f };
++        if (blur && len > 1e-3f) {
++            const double now = (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
++            double y = atan2f(fx, fz), p = asinf(fy / len);
++            if (n && (now - t[n - 1] > 0.1)) n = 0;
++            if (n) { while (y - yaw[n - 1] > 3.14159265) y -= 6.2831853; while (y - yaw[n - 1] < -3.14159265) y += 6.2831853; }
++            if (n && (fabs(y - yaw[n - 1]) > 0.5 || fabs(p - pitch[n - 1]) > 0.5)) n = 0;   /* a cut */
++            if (n == N) { memmove(t, t + 1, sizeof t - sizeof *t); memmove(yaw, yaw + 1, sizeof yaw - sizeof *yaw); memmove(pitch, pitch + 1, sizeof pitch - sizeof *pitch); n--; }
++            t[n] = now; yaw[n] = y; pitch[n] = p; n++;
++            if (n >= 4) {
++                double mt = 0, my = 0, mp = 0, tt = 0, ty = 0, tp = 0;
++                for (int i = 0; i < n; i++) { mt += t[i]; my += yaw[i]; mp += pitch[i]; }
++                mt /= n; my /= n; mp /= n;
++                for (int i = 0; i < n; i++) { const double d = t[i] - mt; tt += d * d; ty += d * (yaw[i] - my); tp += d * (pitch[i] - mp); }
++                if (tt > 1e-9) { turn[0] = (float)(ty / tt); turn[1] = (float)(tp / tt); }
 +            }
-+            last_yaw = yaw; last_pitch = pitch; have = 1;
-+        } else have = 0;
++        } else n = 0;
++        __atomic_store(&g_psx_turn[0], &turn[0], __ATOMIC_RELAXED);
++        __atomic_store(&g_psx_turn[1], &turn[1], __ATOMIC_RELAXED);
 +    }
-+    if ((!color && mbx == 0.f && mby == 0.f) || broken || !s_present_vao) return;
++    if (!color || broken || !s_present_vao) return;
 +    if (!s_pp_grade_prog) {
 +        s_pp_grade_prog = build_program(PP_VS, PP_GRADE_FS);
-+        if (!s_pp_grade_prog) { broken = 1; fprintf(stderr, "[post] the colour shader did not build; colour and motion blur are off\n"); return; }
++        if (!s_pp_grade_prog) { broken = 1; fprintf(stderr, "[post] the colour shader did not build; colour is off\n"); return; }
 +        s_pp_gr_uTex = p_glGetUniformLocation(s_pp_grade_prog, "u_tex");
 +        s_pp_gr_uG = p_glGetUniformLocation(s_pp_grade_prog, "u_g");
-+        s_pp_gr_uMb = p_glGetUniformLocation(s_pp_grade_prog, "u_mb");
 +    }
 +    static const float looks[4][4] = { { 1.f, 1.f, 1.f, 0.f }, { 0.97f, 1.10f, 1.20f, 0.f }, { 1.03f, 1.06f, 0.90f, 1.f }, { 0.82f, 1.02f, 1.05f, 0.f } };
 +    if (!pp_grab(ww, wh)) return;
 +    gs_use_prog(s_pp_grade_prog);
 +    p_glUniform1i(s_pp_gr_uTex, 0);
 +    p_glUniform4f(s_pp_gr_uG, looks[color][0], looks[color][1], looks[color][2], looks[color][3]);
-+    p_glUniform2f(s_pp_gr_uMb, mbx, mby);
 +    pp_draw(ww, wh);
 +}
 diff --git a/runtime/src/gpu_probe.c b/runtime/src/gpu_probe.c
@@ -8810,10 +8911,10 @@ index 0000000..63df8c2
 +#endif
 diff --git a/runtime/src/gpu_ssr.inc b/runtime/src/gpu_ssr.inc
 new file mode 100644
-index 0000000..d571d45
+index 0000000..28615a1
 --- /dev/null
 +++ b/runtime/src/gpu_ssr.inc
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,446 @@
 +/* Reflections on floors, included by gpu_gl_renderer.c after gpu_ao.inc. Runs
 + * on a frame's band right after it has been copied into its cache image,
 + * before ambient occlusion, on the depth the host triangles left.
@@ -8833,8 +8934,16 @@ index 0000000..d571d45
 + *
 + * The same pass, on the same places and facings, adds the glint of each light
 + * on surfaces that shine, a halo in the air around lights, short shadows
-+ * where things meet, a haze over far things, and water (a level surface where
-+ * blue leads) that mirrors more and ripples. Each has its own switch. */
++ * where things meet, a haze over far things, water that mirrors more and
++ * ripples, and the smear of a turning view. Each has its own switch.
++ *
++ * Halos and glints come only from lamps that can be seen as lamps (signs,
++ * screens, prop lamps, flames, rounds in flight), which the title lists for
++ * each image, and only while the lamp itself is in the picture with nothing
++ * before it: most of a level's lights are estimates of where a room's light
++ * comes from, with nothing there to glow. Water is where the title draws it
++ * (its level surfaces, which write no depth): the eye's ray meets the surface
++ * before whatever lies under it. */
 +static const char *SSR_FS =
 +    "#version 330\n"
 +    "in vec2 v_uv; uniform sampler2D u_col; uniform sampler2D u_depth; out vec4 frag;\n"
@@ -8846,14 +8955,59 @@ index 0000000..d571d45
 +    "uniform vec4 u_w;\n"     /* water strength, time, 0, 0 */
 +    "uniform vec3 u_mx, u_my, u_mz;\n"   /* the world's axes as the eye sees them */
 +    "uniform vec3 u_eye;\n"   /* the eye in the world, wrapped */
++    "uniform int u_ng; uniform vec4 u_g[32];\n"   /* lamps in sight before the eye: place + halo radius, colour */
++    "uniform int u_nw; uniform vec4 u_wr[32];\n"  /* water: x0 z0 x1 z1, then y; from the eye, in the world's axes */
++    "uniform vec4 u_mb; uniform vec3 u_duke;\n"   /* the smear in uv, whether there is one; Duke before the eye */
 +    "uniform int u_nl; uniform vec4 u_l[64];\n"   /* lights before the eye: place + reach, colour */
 +    "float Q(vec2 uv){ return 1.0 - textureLod(u_depth, uv, 0.0).r; }\n"
 +    "vec3 P(vec2 uv, float q){ float z = 16.0 / q; return vec3((uv - 0.5) / u_f * z, z); }\n"
++    /* The lamp itself: what shines in the picture about the light's place, at
++     * about its depth. w: how much of it is there; xyz: its middle, which is
++     * where the glow belongs (the light stands off its fixture). */
++    "vec4 lamp(vec3 l){\n"
++    "  if (l.z < 64.0) return vec4(0.0);\n"
++    "  vec2 u = 0.5 + l.xy / l.z * u_f; vec2 e = min(u, 1.0 - u);\n"
++    "  float edge = smoothstep(0.0, 0.05, min(e.x, e.y));\n"
++    "  if (edge <= 0.0) return vec4(0.0);\n"
++    "  vec2 r = 75.0 / l.z * u_f; vec3 m = vec3(0.0); float s = 0.0;\n"
++    "  for (int i = 0; i < 49; i++) {\n"
++    "    vec2 uv = u + r * vec2(float(i % 7) - 3.0, float(i / 7) - 3.0);\n"
++    "    vec3 c = textureLod(u_col, uv, 0.0).rgb;\n"
++    "    float b = smoothstep(0.78, 0.95, max(c.r, max(c.g, c.b)));\n"
++    "    if (b <= 0.0) continue;\n"
++    "    float q = Q(uv); if (q <= 0.0) continue;\n"
++    "    vec3 a = P(uv, q); if (abs(a.z - l.z) > 420.0 + l.z * 0.02) continue;\n"
++    "    m += a * b; s += b;\n"
++    "  }\n"
++    "  if (s <= 0.0) return vec4(0.0);\n"
++    "  return vec4(m / s, edge * smoothstep(0.0, 4.0, s));\n"
++    "}\n"
++    /* How much of the smear a place takes: none on and round Duke, none on
++     * what is held before the eye, all of it in the world and the sky. */
++    "float world(vec2 uv){\n"
++    "  float q = Q(uv); if (q <= 0.0) return 1.0;\n"
++    "  vec3 d = P(uv, q); float near = smoothstep(260.0, 420.0, d.z); d -= u_duke;\n"
++    "  float h = dot(d, u_up); vec3 f = d - u_up * h;\n"
++    "  return near * max(smoothstep(950.0, 1150.0, length(f)), smoothstep(1100.0, 1300.0, abs(h)));\n"
++    "}\n"
++    "vec3 smear(vec3 c){\n"
++    "  if (u_mb.z < 0.5) return vec3(0.0);\n"
++    "  float k = world(v_uv); if (k <= 0.0) return vec3(0.0);\n"
++    "  vec3 s = c; float n = 1.0;\n"
++    "  for (int i = -4; i <= 4; i++) {\n"
++    "    if (i == 0) continue;\n"
++    "    vec2 uv = clamp(v_uv + u_mb.xy * (float(i) / 4.0) * k, vec2(0.001), vec2(0.999));\n"
++    "    float w = world(uv); s += textureLod(u_col, uv, 0.0).rgb * w; n += w;\n"
++    "  }\n"
++    "  return s / n - c;\n"
++    "}\n"
 +    "void main(){\n"
 +    "  vec4 c = textureLod(u_col, v_uv, 0.0);\n"
 +    "  frag = c;\n"
 +    "  float q = Q(v_uv);\n"
 +    "  if (u_k.y > 0.5 && q <= 0.0) { frag = vec4(1.0, 0.0, 1.0, c.a); return; }\n"
++    "  vec3 mb = smear(c.rgb);\n"
++    "  frag = vec4(c.rgb + mb, c.a);\n"
 +    "  if (q <= 0.0) return;\n"
 +    "  vec2 ox = vec2(u_px.x, 0.0), oy = vec2(0.0, u_px.y);\n"
 +    "  float qa = Q(v_uv + ox), qb = Q(v_uv - ox), qc = Q(v_uv + oy), qd = Q(v_uv - oy);\n"
@@ -8883,11 +9037,21 @@ index 0000000..d571d45
 +    "  float green = smoothstep(0.0, 0.06, av.g - max(av.r, av.b));\n"
 +    "  float earth = sat * smoothstep(0.0, 0.08, av.r - av.b) * smoothstep(0.25, 0.55, sat);\n"
 +    "  float gloss = (1.0 - smoothstep(0.03, 0.12, busy)) * (1.0 - green) * (1.0 - earth);\n"
-+    /* Water: a level surface where blue clearly leads. */
-+    "  float water = u_w.x > 0.0 ? smoothstep(0.93, 0.985, up) * smoothstep(1.25, 1.5, av.b / max(av.r, 0.02)) * smoothstep(1.02, 1.15, av.b / max(av.g, 0.02)) * smoothstep(0.08, 0.16, mx) : 0.0;\n"
++    /* Water: the nearest surface the eye's ray meets before the place drawn. */
++    "  float water = 0.0; vec3 wp = vec3(0.0);\n"
++    "  if (u_w.x > 0.0 && u_nw > 0) {\n"
++    "    vec3 wd = vec3(dot(v, u_mx), dot(v, u_my), dot(v, u_mz)); float tw = pl + 40.0;\n"
++    "    for (int i = 0; i < u_nw; i++) {\n"
++    "      vec4 r = u_wr[i * 2]; float y = u_wr[i * 2 + 1].x;\n"
++    "      if (y <= 8.0 || wd.y <= 0.0001) continue;\n"
++    "      float t = y / wd.y; vec3 h = wd * t;\n"
++    "      if (t < tw && h.x >= r.x && h.x <= r.z && h.z >= r.y && h.z <= r.w) { tw = t; water = 1.0; wp = h; }\n"
++    "    }\n"
++    "    if (water > 0.0) { p = v * tw; pl = tw; n = u_up; up = 1.0; }\n"
++    "  }\n"
 +    "  if (u_k.y > 2.5) { frag = vec4(mix(vec3(gloss), vec3(0.1, 0.4, 1.0), water), c.a); return; }\n"
 +    "  vec3 rgb = c.rgb;\n"
-+    /* Lights: where each one's glint falls, and the strongest one here. */
++    /* Lights: the strongest one here; then where each lamp's glint falls. */
 +    "  vec3 spec = vec3(0.0); float best = 0.0, sum = 0.0; vec3 bl = vec3(0.0);\n"
 +    "  for (int i = 0; i < u_nl; i++) {\n"
 +    "    vec4 lp = u_l[i * 2]; vec3 lc = u_l[i * 2 + 1].rgb;\n"
@@ -8898,8 +9062,6 @@ index 0000000..d571d45
 +    "    if (nl2 <= 0.0) continue;\n"
 +    "    float e = a * max(lc.r, max(lc.g, lc.b)) * nl2;\n"
 +    "    sum += e; if (e > best) { best = e; bl = d; }\n"
-+    "    vec3 h = normalize(l - v);\n"
-+    "    spec += lc * (a * pow(max(dot(n, h), 0.0), mix(40.0, 90.0, water)));\n"
 +    "  }\n"
 +    /* Contact shadows: a short walk from the surface toward its strongest
 +     * light; something drawn in the way, close by, shades it. */
@@ -8920,14 +9082,23 @@ index 0000000..d571d45
 +    "    }\n"
 +    "    rgb *= 1.0 - u_fx.z * occ * 0.55 * clamp(best / (sum * 0.6 + 0.12), 0.0, 1.0);\n"
 +    "  }\n"
-+    "  rgb += spec * u_fx.x * max(gloss, water) * 0.5;\n"
++    "  if (u_fx.x > 0.0 && max(gloss, water) > 0.02) for (int i = 0; i < u_ng; i++) {\n"
++    "    vec4 lp = u_g[i * 2]; vec3 d = lp.xyz - p; float dist = length(d), reach = lp.w * 12.0;\n"
++    "    if (dist >= reach || dist < 1.0 || dot(n, normalize(d / dist - v)) < 0.85) continue;\n"
++    "    vec4 k = lamp(lp.xyz); if (k.w <= 0.0) continue;\n"
++    "    d = k.xyz - p; dist = length(d); vec3 l = d / max(dist, 1.0);\n"
++    "    if (dist < 150.0 || dot(n, l) <= 0.0) continue;\n"
++    "    float a = max(1.0 - dist / reach, 0.0); a *= a * pow(max(dot(n, normalize(l - v)), 0.0), mix(40.0, 90.0, water));\n"
++    "    spec += u_g[i * 2 + 1].rgb * (a * k.w * mix(0.35, 1.0, smoothstep(0.5, 0.95, up)));\n"
++    "  }\n"
++    "  rgb += min(spec * max(gloss, water) * 0.5, vec3(0.35)) * u_fx.x;\n"
 +    /* Reflections: level surfaces mirror the eye's ray. Water ripples. */
 +    "  float fl = smoothstep(0.93, 0.985, up);\n"
 +    "  vec3 nr = n;\n"
 +    "  if (water > 0.0) {\n"
-+    "    vec3 wp = vec3(dot(p, vec3(u_mx.x, u_my.x, u_mz.x)), 0.0, dot(p, vec3(u_mx.z, u_my.z, u_mz.z))) + u_eye;\n"
++    "    wp += u_eye;\n"
 +    "    vec2 g = vec2(sin(wp.x * 0.011 + u_w.y * 1.7) + 0.6 * sin(wp.z * 0.023 - u_w.y * 2.3), sin(wp.z * 0.013 + u_w.y * 1.3) + 0.6 * sin(wp.x * 0.019 + u_w.y * 2.9));\n"
-+    "    nr = normalize(n + (u_mx * g.x + u_mz * g.y) * (0.035 * water));\n"
++    "    nr = normalize(n + (u_mx * g.x + u_mz * g.y) * 0.03);\n"
 +    "  }\n"
 +    "  vec3 r = reflect(v, nr);\n"
 +    "  float fres = pow(1.0 - clamp(dot(-v, n), 0.0, 1.0), 2.5);\n"
@@ -8967,23 +9138,23 @@ index 0000000..d571d45
 +    "    vec3 fc = ns > 2.5 ? sky / ns : vec3(0.02, 0.022, 0.03);\n"
 +    "    rgb = mix(rgb, fc, u_fx.w * 0.55 * (1.0 - exp(-p.z / 26000.0)));\n"
 +    "  }\n"
-+    /* Halos: the air between the eye and the surface, lit by each light it
-+     * passes (the whole ray's share in closed form). */
++    /* Halos: a small glow in the air round each lamp in sight. */
 +    "  if (u_fx.y > 0.0) {\n"
 +    "    vec3 air = vec3(0.0);\n"
-+    "    for (int i = 0; i < u_nl; i++) {\n"
-+    "      vec4 lp = u_l[i * 2];\n"
-+    "      float b = dot(v, lp.xyz);\n"
-+    "      float h = sqrt(max(dot(lp.xyz, lp.xyz) - b * b, 1.0));\n"
-+    "      float rr = lp.w * 0.5;\n"
++    "    for (int i = 0; i < u_ng; i++) {\n"
++    "      vec4 lp = u_g[i * 2]; float b = dot(v, lp.xyz), rr = lp.w + 340.0;\n"
++    "      if (b <= 0.0 || dot(lp.xyz, lp.xyz) - b * b >= rr * rr) continue;\n"
++    "      vec4 m = lamp(lp.xyz); if (m.w <= 0.0) continue;\n"
++    "      b = dot(v, m.xyz); rr = lp.w; float ll = dot(m.xyz, m.xyz), h = sqrt(max(ll - b * b, 0.0));\n"
 +    "      if (h >= rr) continue;\n"
-+    "      float k = 1.0 - h / rr; k *= k;\n"
 +    "      float te = min(pl, b + rr), ts = max(0.0, b - rr);\n"
 +    "      if (te <= ts) continue;\n"
-+    "      air += u_l[i * 2 + 1].rgb * (k * k * (te - ts) / rr * 0.05);   /* a wide, even glow: a light's place is not its lamp's */\n"
++    "      float k = 1.0 - h / rr; k *= k;\n"
++    "      air += u_g[i * 2 + 1].rgb * (k * (te - ts) / rr * 0.16 * smoothstep(rr, rr * 3.0, sqrt(ll)) * m.w);\n"
 +    "    }\n"
-+    "    rgb += min(air, vec3(0.14)) * u_fx.y;\n"
++    "    rgb += min(air, vec3(0.3)) * u_fx.y;\n"
 +    "  }\n"
++    "  rgb += mb;\n"
 +    "  frag = vec4(clamp(rgb, 0.0, 1.0), c.a);\n"
 +    "}\n";
 +
@@ -8991,6 +9162,8 @@ index 0000000..d571d45
 +static int s_ssr_w = 0, s_ssr_h = 0;
 +static GLint s_ssr_uCol = -1, s_ssr_uDepth = -1, s_ssr_uPx = -1, s_ssr_uF = -1, s_ssr_uUp = -1, s_ssr_uK = -1;
 +static GLint s_ssr_uFx = -1, s_ssr_uW = -1, s_ssr_uMx = -1, s_ssr_uMy = -1, s_ssr_uMz = -1, s_ssr_uEye = -1, s_ssr_uNl = -1, s_ssr_uL = -1;
++static GLint s_ssr_uNg = -1, s_ssr_uG = -1, s_ssr_uNw = -1, s_ssr_uWr = -1, s_ssr_uMb = -1, s_ssr_uDuke = -1;
++extern float g_psx_turn[2];
 +static uint64_t s_ssr_draws = 0;
 +extern int g_psx_reflect, g_psx_view_up[3], g_psx_view[9], g_psx_eye[3], g_psx_fx[8];   /* the title, live (shadow_mesh.c) */
 +/* The other effects of this pass: [0] specular glints (PSX_SPECULAR), [1]
@@ -9030,11 +9203,18 @@ index 0000000..d571d45
 +    s_ssr_w = w; s_ssr_h = h;
 +    return 1;
 +}
++static int ssr_blur(void) {
++    static int v = -1;
++    const int live = __atomic_load_n(&g_psx_fx[6], __ATOMIC_RELAXED);
++    if (live >= 0) return live;
++    if (v < 0) { const char *e = getenv("PSX_MOTION_BLUR"); v = e && (!strcmp(e, "on") || e[0] == '1'); }
++    return v;
++}
 +static void ssr_apply(int slot, int y) {
 +    static int broken = 0;
 +    const float fx[5] = { ssr_fx(0), ssr_fx(1), ssr_fx(2), ssr_fx(3), ssr_fx(4) };
-+    const int refl = ssr_reflect();
-+    if ((!refl && fx[0] + fx[1] + fx[2] + fx[3] + fx[4] == 0.f) || broken || !band_vao() || !s_rp_fbo[slot] || !s_rp_tex[slot]) return;
++    const int refl = ssr_reflect(), blur = ssr_blur();
++    if ((!refl && !blur && fx[0] + fx[1] + fx[2] + fx[3] + fx[4] == 0.f) || broken || !band_vao() || !s_rp_fbo[slot] || !s_rp_tex[slot]) return;
 +    if (!s_view_ok) return;   /* no level in play in this image */
 +    float up[3] = { -s_view[1], -s_view[4], -s_view[7] };
 +    const float ul = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
@@ -9061,6 +9241,9 @@ index 0000000..d571d45
 +        s_ssr_uMx = p_glGetUniformLocation(s_ssr_prog, "u_mx"); s_ssr_uMy = p_glGetUniformLocation(s_ssr_prog, "u_my");
 +        s_ssr_uMz = p_glGetUniformLocation(s_ssr_prog, "u_mz"); s_ssr_uEye = p_glGetUniformLocation(s_ssr_prog, "u_eye");
 +        s_ssr_uNl = p_glGetUniformLocation(s_ssr_prog, "u_nl"); s_ssr_uL = p_glGetUniformLocation(s_ssr_prog, "u_l[0]");
++        s_ssr_uNg = p_glGetUniformLocation(s_ssr_prog, "u_ng"); s_ssr_uG = p_glGetUniformLocation(s_ssr_prog, "u_g[0]");
++        s_ssr_uNw = p_glGetUniformLocation(s_ssr_prog, "u_nw"); s_ssr_uWr = p_glGetUniformLocation(s_ssr_prog, "u_wr[0]");
++        s_ssr_uMb = p_glGetUniformLocation(s_ssr_prog, "u_mb"); s_ssr_uDuke = p_glGetUniformLocation(s_ssr_prog, "u_duke");
 +    }
 +    if (!ao_depth_target(W, H) || !ssr_color_target(W, H)) { broken = 1; return; }
 +    static float strength = -1.f;
@@ -9119,9 +9302,7 @@ index 0000000..d571d45
 +    p_glUniform3f(s_ssr_uMz, m[2], m[5], m[8]);
 +    p_glUniform3f(s_ssr_uEye, fmodf(s_view[9], 65536.f), 0.f, fmodf(s_view[11], 65536.f));
 +    p_glUniform4f(s_ssr_uFx, fx[0], fx[1], fx[2], fx[3]);
-+    /* Water is off until the scene marks its water: told by colour alone, a
-+     * floor under blue light passed for it. */
-+    p_glUniform4f(s_ssr_uW, 0.f * fx[4], (float)(SDL_GetTicks() % 600000u) / 1000.f, 0.f, 0.f);
++    p_glUniform4f(s_ssr_uW, 0.75f * fx[4], (float)(SDL_GetTicks() % 600000u) / 1000.f, 0.f, 0.f);
 +    /* This image's lights (eye-relative, in the world's axes) before the eye. */
 +    float lv[GL_MAX_LIGHTS * 8];
 +    const int nl = s_light_n < 0 ? 0 : s_light_n > GL_MAX_LIGHTS ? GL_MAX_LIGHTS : s_light_n;
@@ -9132,6 +9313,31 @@ index 0000000..d571d45
 +        lv[i * 8 + 2] = m[6] * l[0] + m[7] * l[1] + m[8] * l[2];
 +        lv[i * 8 + 3] = l[3];
 +        lv[i * 8 + 4] = l[4]; lv[i * 8 + 5] = l[5]; lv[i * 8 + 6] = l[6]; lv[i * 8 + 7] = 0.f;
++    }
++    /* The lamps in sight and Duke, before the eye, and the water. */
++    float gv[PSX_MOD_SCENE_LAMPS * 8], dk[3] = { 0.f, 0.f, -1e6f };
++    const int ng = s_scene_lamps > 0 ? s_scene_lamps : 0;
++    for (int i = -1; i < ng; i++) {
++        const float *l = i < 0 ? s_scene : &s_scene[8 + i * 8];
++        float *o = i < 0 ? dk : &gv[i * 8];
++        if (i < 0 && s_scene_lamps < 0) continue;
++        for (int k = 0; k < 3; k++) o[k] = m[3 * k] * l[0] + m[3 * k + 1] * l[1] + m[3 * k + 2] * l[2];
++        if (i >= 0) { o[3] = l[3]; o[4] = l[4]; o[5] = l[5]; o[6] = l[6]; o[7] = 0.f; }
++    }
++    p_glUniform1i(s_ssr_uNg, ng);
++    if (ng) p_glUniform4fv(s_ssr_uG, ng * 2, gv);
++    p_glUniform1i(s_ssr_uNw, s_scene_waters);
++    if (dbg > 0.f) { static int told = -1; if (told != s_scene_waters) { told = s_scene_waters; fprintf(stderr, "[reflections] %d water surfaces, %d lamps; first water %.0f %.0f %.0f %.0f at %.0f from the eye %.0f %.0f %.0f\n", told, ng, s_scene_water[0], s_scene_water[1], s_scene_water[2], s_scene_water[3], s_scene_water[4], s_view[9], s_view[10], s_view[11]); } }
++    if (s_scene_waters) p_glUniform4fv(s_ssr_uWr, s_scene_waters * 2, s_scene_water);
++    p_glUniform3f(s_ssr_uDuke, dk[0], dk[1], dk[2]);
++    {
++        /* A shutter open for a sixtieth of a second, at most 2% of the picture each way. */
++        float ty = 0.f, tp = 0.f;
++        if (blur) { __atomic_load(&g_psx_turn[0], &ty, __ATOMIC_RELAXED); __atomic_load(&g_psx_turn[1], &tp, __ATOMIC_RELAXED); }
++        float bx = ty * 0.008f * focal / (float)W, by = -tp * 0.008f * focal / (float)H;
++        const float ml = sqrtf(bx * bx + by * by);
++        if (ml > 0.02f) { bx *= 0.02f / ml; by *= 0.02f / ml; }
++        p_glUniform4f(s_ssr_uMb, bx, by, ml > 0.0006f ? 1.f : 0.f, 0.f);
 +    }
 +    p_glUniform1i(s_ssr_uNl, nl);
 +    if (nl > 0) p_glUniform4fv(s_ssr_uL, nl * 2, lv);
@@ -9153,7 +9359,7 @@ index 0000000..d571d45
 +static int band_fx_wanted(void) {
 +    if (!__atomic_load_n(&g_psx_bloom_gate, __ATOMIC_RELAXED)) return 0;
 +    if (!s_view_ok) return 0;
-+    return ao_mode() || ssr_reflect() || ssr_fx(0) + ssr_fx(1) + ssr_fx(2) + ssr_fx(3) + ssr_fx(4) > 0.f;
++    return ao_mode() || ssr_reflect() || ssr_blur() || ssr_fx(0) + ssr_fx(1) + ssr_fx(2) + ssr_fx(3) + ssr_fx(4) > 0.f;
 +}
 diff --git a/runtime/src/gpu_vk_renderer.c b/runtime/src/gpu_vk_renderer.c
 index 96f6dec..a05f6c1 100644
@@ -9285,7 +9491,7 @@ index 79b43aa..6f7be87 100644
      if (!guard) return backtrace(bt, max);
      struct sigaction sa, old_segv, old_bus;
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index 4aaeb67..619ab7c 100644
+index 4aaeb67..1c470ae 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -2807,6 +2807,15 @@ extern "C" int psx_mod_request_vsync(int mode) {
@@ -9377,7 +9583,21 @@ index 4aaeb67..619ab7c 100644
      for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
          PlayerInput& p = g_players[s];
          if (p.kind != 2) close_player(p);           /* keyboard/none: no handle */
-@@ -13098,6 +13145,10 @@ extern "C" int psx_disc_to_bin(const char* disc, const char* out);   /* psx_disc
+@@ -9297,7 +9344,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+     if (!psx_netplay_is_resimulating() && !psx_selfcheck_resim_active())
+         cdrom_savestate_boost_vblank();
+ 
+-    /* Turbo-active test shared by the pacing/present gate below. */
++    /* Turbo-active test shared by the pacing/present gate below. Overkill: on
++     * from the start; PSX_TURBO_LOADS=0 loads at the console's pace. */
++    {
++        static int turbo_default = 0;
++        if (!turbo_default) { const char *e = getenv("PSX_TURBO_LOADS"); turbo_default = 1; g_turbo_loads_enabled = !(e && e[0] == '0'); }
++    }
+     int turbo_loads_active = 0;
+     int logical_load_active = fntrace_is_game_started() &&
+         (cdrom_load_in_progress() || cdrom_savestate_cd_wait_active());
+@@ -13098,6 +13150,10 @@ extern "C" int psx_disc_to_bin(const char* disc, const char* out);   /* psx_disc
  #endif
  extern "C" int psx_gpu_probe_main(void);   /* gpu_probe.c, D23W */
  int main(int argc, char** argv) {
@@ -9388,7 +9608,7 @@ index 4aaeb67..619ab7c 100644
      psx_live_bind();   /* D24M: this is the emulation thread */
      /* D23W: `--gpu-probe` measures GPU throughput for AUTO internal resolution
       * and exits before anything of the game starts (gpu_probe.c). */
-@@ -13107,6 +13158,9 @@ int main(int argc, char** argv) {
+@@ -13107,6 +13163,9 @@ int main(int argc, char** argv) {
      SDL_SetHint(SDL_HINT_APP_ID, PSX_APP_ID);
  #endif
      if (argc > 1 && std::strcmp(argv[1], "--gpu-probe") == 0) return psx_gpu_probe_main();
@@ -9398,7 +9618,7 @@ index 4aaeb67..619ab7c 100644
  #ifdef PSX_GL_LATE
      if (argc > 1 && std::strcmp(argv[1], "--check-opengl") == 0) return psx_gl_library_present() ? 0 : 1;
  #endif
-@@ -14162,6 +14216,10 @@ int main(int argc, char** argv) {
+@@ -14162,6 +14221,10 @@ int main(int argc, char** argv) {
       * PSX_FRAME_INTERPOLATION=0/1; PSX_FRAME_INTERPOLATION_FPS=0|90+. */
      if (const char *e = std::getenv("PSX_LOW_LATENCY_INPUT")) g_low_latency_input = atoi(e) ? 1 : 0;
      if (const char *e = std::getenv("PSX_VSYNC"))             g_video_vsync       = atoi(e);
@@ -9409,7 +9629,7 @@ index 4aaeb67..619ab7c 100644
      if (const char *e = std::getenv("PSX_SMOOTH_60FPS"))
          psx_smooth_60fps_set(atoi(e) ? 1 : 0);
      if (const char *e = std::getenv("PSX_FRAME_INTERPOLATION"))
-@@ -15866,7 +15924,12 @@ session_reboot:
+@@ -15866,7 +15929,12 @@ session_reboot:
  #endif
      if (g_video_renderer == 1) {
          configure_core_gl_context_attributes();
@@ -9604,10 +9824,10 @@ index d718926..38d3103 100644
  void psx_rl_snapshot_drop(PsxRlSnapshot *s) {
      if (s && atomic_fetch_sub(&s->refs, 1) == 1) snapshot_free(s);
 diff --git a/runtime/src/render_copy/rc2_names.h b/runtime/src/render_copy/rc2_names.h
-index 3462efa..746737e 100644
+index 3462efa..3837d38 100644
 --- a/runtime/src/render_copy/rc2_names.h
 +++ b/runtime/src/render_copy/rc2_names.h
-@@ -151,10 +151,12 @@
+@@ -151,10 +151,13 @@
  #define gl_set_host_coverage rc2_gl_set_host_coverage
  #define gl_set_host_depth rc2_gl_set_host_depth
  #define gl_set_host_remap rc2_gl_set_host_remap
@@ -9617,18 +9837,21 @@ index 3462efa..746737e 100644
  #define gl_set_lamp_levels rc2_gl_set_lamp_levels
  #define gl_set_lights rc2_gl_set_lights
 +#define gl_set_view rc2_gl_set_view
++#define gl_scene_item rc2_gl_scene_item
  #define gl_set_precise_uv rc2_gl_set_precise_uv
  #define gl_set_shadows rc2_gl_set_shadows
  #define gl_shadow_counters rc2_gl_shadow_counters
-@@ -356,6 +358,7 @@
+@@ -356,6 +359,9 @@
  #define psx_mod_gpu_host_vertex_world_surface rc2_psx_mod_gpu_host_vertex_world_surface
  #define psx_mod_gpu_set_lamp_levels rc2_psx_mod_gpu_set_lamp_levels
  #define psx_mod_gpu_set_lights rc2_psx_mod_gpu_set_lights
 +#define psx_mod_gpu_set_view rc2_psx_mod_gpu_set_view
++#define psx_mod_gpu_scene_item rc2_psx_mod_gpu_scene_item
++#define render_replay_record_scene rc2_render_replay_record_scene
  #define psx_mod_gpu_set_shadows rc2_psx_mod_gpu_set_shadows
  #define psx_mod_live_draw_blind rc2_psx_mod_live_draw_blind
  #define psx_mod_live_draw_skip_arm rc2_psx_mod_live_draw_skip_arm
-@@ -444,6 +447,7 @@
+@@ -444,6 +450,7 @@
  #define render_replay_record_host_world_surface rc2_render_replay_record_host_world_surface
  #define render_replay_record_lamp_levels rc2_render_replay_record_lamp_levels
  #define render_replay_record_lights rc2_render_replay_record_lights
@@ -9637,10 +9860,10 @@ index 3462efa..746737e 100644
  #define render_replay_record_splice rc2_render_replay_record_splice
  #define render_replay_record_words rc2_render_replay_record_words
 diff --git a/runtime/src/render_copy/rc_names.h b/runtime/src/render_copy/rc_names.h
-index 3e68b7d..a1fb60e 100644
+index 3e68b7d..8fd2b60 100644
 --- a/runtime/src/render_copy/rc_names.h
 +++ b/runtime/src/render_copy/rc_names.h
-@@ -151,10 +151,12 @@
+@@ -151,10 +151,13 @@
  #define gl_set_host_coverage rc_gl_set_host_coverage
  #define gl_set_host_depth rc_gl_set_host_depth
  #define gl_set_host_remap rc_gl_set_host_remap
@@ -9650,18 +9873,21 @@ index 3e68b7d..a1fb60e 100644
  #define gl_set_lamp_levels rc_gl_set_lamp_levels
  #define gl_set_lights rc_gl_set_lights
 +#define gl_set_view rc_gl_set_view
++#define gl_scene_item rc_gl_scene_item
  #define gl_set_precise_uv rc_gl_set_precise_uv
  #define gl_set_shadows rc_gl_set_shadows
  #define gl_shadow_counters rc_gl_shadow_counters
-@@ -356,6 +358,7 @@
+@@ -356,6 +359,9 @@
  #define psx_mod_gpu_host_vertex_world_surface rc_psx_mod_gpu_host_vertex_world_surface
  #define psx_mod_gpu_set_lamp_levels rc_psx_mod_gpu_set_lamp_levels
  #define psx_mod_gpu_set_lights rc_psx_mod_gpu_set_lights
 +#define psx_mod_gpu_set_view rc_psx_mod_gpu_set_view
++#define psx_mod_gpu_scene_item rc_psx_mod_gpu_scene_item
++#define render_replay_record_scene rc_render_replay_record_scene
  #define psx_mod_gpu_set_shadows rc_psx_mod_gpu_set_shadows
  #define psx_mod_live_draw_blind rc_psx_mod_live_draw_blind
  #define psx_mod_live_draw_skip_arm rc_psx_mod_live_draw_skip_arm
-@@ -444,6 +447,7 @@
+@@ -444,6 +450,7 @@
  #define render_replay_record_host_world_surface rc_render_replay_record_host_world_surface
  #define render_replay_record_lamp_levels rc_render_replay_record_lamp_levels
  #define render_replay_record_lights rc_render_replay_record_lights
@@ -9670,10 +9896,10 @@ index 3e68b7d..a1fb60e 100644
  #define render_replay_record_splice rc_render_replay_record_splice
  #define render_replay_record_words rc_render_replay_record_words
 diff --git a/runtime/src/render_replay.c b/runtime/src/render_replay.c
-index 5a90408..f981946 100644
+index 5a90408..80c3ec9 100644
 --- a/runtime/src/render_replay.c
 +++ b/runtime/src/render_replay.c
-@@ -215,6 +215,12 @@ void render_replay_record_lights(const PSXModLight *lights, int n, float ambient
+@@ -215,6 +215,20 @@ void render_replay_record_lights(const PSXModLight *lights, int n, float ambient
      if (n) memcpy(&p[1], lights, sizeof(PSXModLight) * (size_t)n);
      rec_item(7u, p, 1u + (uint32_t)n * 8u);
  }
@@ -9683,25 +9909,37 @@ index 5a90408..f981946 100644
 +    memcpy(p, v, sizeof p);
 +    rec_item(10u, p, 12u);
 +}
++/* Overkill: kind 11 a scene item (its kind, then its floats). */
++void render_replay_record_scene(int kind, const float *v, int n) {
++    uint32_t p[1 + 8 + PSX_MOD_SCENE_LAMPS * 8];
++    if (n < 1 || n > 8 + PSX_MOD_SCENE_LAMPS * 8) return;
++    p[0] = (uint32_t)kind;
++    memcpy(&p[1], v, sizeof(float) * (size_t)n);
++    rec_item(11u, p, 1u + (uint32_t)n);
++}
  /* D41F: kind 8 the image's shadowed lights (6 words each). */
  void render_replay_record_shadows(const PSXModShadow *s, int n) {
      uint32_t p[PSX_MOD_SHADOW_SLOTS * 6 + 1];
-@@ -282,7 +288,9 @@ static int feed_stream(const uint32_t *stream, uint32_t n);
+@@ -282,7 +296,10 @@ static int feed_stream(const uint32_t *stream, uint32_t n);
   * emulation thread lit the loading logo differently (PSX_RT_VALIDATE, up to 11
   * levels at RELIT). Walked images send their own, so they are unchanged. */
  extern void gl_set_lights(const void *lights, int n, float ambient);
 +extern void gl_set_view(const float *v);
++extern void gl_scene_item(int kind, const float *v, int n);
  static void replay_light_state_reset(void) {
 +    gl_set_view(NULL);
      static const float eye[3] = { 0.0f, 0.0f, 0.0f };
      gl_set_lights(NULL, 0, 1.0f);
      gl_set_lamp_levels(eye, 1.0f, NULL, 0);
-@@ -336,6 +344,9 @@ static int feed_stream(const uint32_t *stream, uint32_t n) {
+@@ -336,6 +353,12 @@ static int feed_stream(const uint32_t *stream, uint32_t n) {
                  gl_set_lamp_levels(eye, gain, (const float *)&stream[i + 4], (int)((count - 4) / 3));
              }
              break;
 +        case 10:
 +            if (count == 12) gl_set_view((const float *)&stream[i]);
++            break;
++        case 11:
++            if (count >= 2) gl_scene_item((int)stream[i], (const float *)&stream[i + 1], (int)count - 1);
 +            break;
          case 7:
              if (count >= 1 && (count - 1) % 8 == 0 && (count - 1) / 8 <= PSX_MOD_MAX_LIGHTS) {
@@ -9732,10 +9970,10 @@ index 5e3df6b..4a088f8 100644
              SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
              SDL_GL_MakeCurrent(main_win, main_ctx);   /* share with the emulation context */
 diff --git a/runtime/src/shadow_mesh.c b/runtime/src/shadow_mesh.c
-index 1ba6e57..3878af7 100644
+index 1ba6e57..a285200 100644
 --- a/runtime/src/shadow_mesh.c
 +++ b/runtime/src/shadow_mesh.c
-@@ -69,6 +69,35 @@ int g_psx_shadow_edges = 1;
+@@ -69,6 +69,36 @@ int g_psx_shadow_edges = 1;
  int g_psx_light_budget = 0;
  void psx_mod_gpu_set_light_budget(int on) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_light_budget, on ? 1 : 0, __ATOMIC_RELAXED); }
  void psx_mod_gpu_set_shadow_edges(int smooth) { if (psx_rl_worker) return; __atomic_store_n(&g_psx_shadow_edges, smooth < 0 ? 0 : smooth > 2 ? 2 : smooth, __ATOMIC_RELAXED); }
@@ -9749,6 +9987,7 @@ index 1ba6e57..3878af7 100644
 +int g_psx_reflect = -1;      /* what 9: reflections on floors, 0 off, 1 on (PSX_REFLECTIONS) */
 +int g_psx_view[9], g_psx_eye[3];   /* what 10..18: the view rows; 19..21: the eye in the world */
 +int g_psx_fx[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };   /* what 30..37: gpu_ssr.inc's other effects */
++float g_psx_turn[2];         /* how fast the view turns, radians a second: yaw, pitch (gpu_post.inc, the presenting thread) */
 +int g_psx_view_up[3];       /* what 6..8: up as the eye sees it, times 10000; all 0: no level in play */
 +int g_psx_bloom_gate = 1;   /* what 5: 0 while the title shows a menu in the game's own picture */
 +void psx_mod_gpu_set_post(int what, int value) {

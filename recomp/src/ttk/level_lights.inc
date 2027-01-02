@@ -576,6 +576,12 @@ static float level_lamp_monitor_scale(const LevelLamp& l) {
     return l.monitor==1 && security_monitors_ttk && security_monitors_ttk() ? scale : 1.0f;
 }
 // Called from lights_publish (game tick): the nearest lamps for this image.
+// Overkill: whether a lamp is a thing one can see shine, by its note.
+static bool level_lamp_in_sight(unsigned i) {
+    if(i>=level_lamps.size()) return false;
+    const std::string& note=level_lamps[i].note;
+    return note.find("scan room")==std::string::npos && note.find("daylight")==std::string::npos && note.rfind("stage",0)!=0;
+}
 static unsigned level_lamps_publish(PSXModLight* out,unsigned room) {
     level_lamp_rooms_update();   // before any return: the prop lamps use it too
     if(!level_lamps_shown.load(std::memory_order_relaxed) || level_lamps.empty() || !room) return 0;

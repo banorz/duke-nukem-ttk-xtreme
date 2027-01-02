@@ -90,6 +90,15 @@ void water_clip(CPUState* cpu) {
     const int x=(int16_t)(psx_mod_read_half(region)+1024*column);
     const int y=(int16_t)(psx_mod_read_half(region+2)+psx_mod_read_half(0x800c3cd8u));
     const int z=(int16_t)psx_mod_read_half(sp+0x58);
+    // Overkill: where the surface is, for its reflections (gpu_ssr.inc). The
+    // tile's own frame is turned as the world is; its origin comes back from
+    // the view through the light frame's rows.
+    if(light_eye_valid) {
+        const double t[3]={(double)f.g.tr[0],(double)f.g.tr[1],(double)f.g.tr[2]};double o[3];view_to_world(t,o);
+        for(int k=0;k<3;++k) o[k]-=light_eye[k];
+        const float w[6]={(float)((region>>2)&0x7ffff),(float)(o[0]+x),(float)(o[2]+z-1024),(float)(o[0]+x+1024),(float)(o[2]+z),(float)(o[1]+y)};
+        psx_mod_gpu_scene_item(1,w,6);
+    }
     f.verts.resize(4);
     bool unsafe=false;int idx[]={0,1,2,3};
     for(unsigned i=0;i<4;++i) {

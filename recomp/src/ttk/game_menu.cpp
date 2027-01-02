@@ -69,7 +69,7 @@
 #include "sound_test_audio.h"
 #include "night_vision_audio.h"
 #include "spu.h"
-extern "C" void spu_set_hd(int on);   // Xtreme: HD SOUND (spu.c)
+extern "C" void spu_set_hd(int on);   // Overkill: HD SOUND (spu.c)
 #include "enemy_pool.h"
 #include "console_syntax.h"
 #include "hidden_titles.h"
@@ -542,8 +542,6 @@ std::vector<Screen> make_screens() {
          {{"OFF","off","\"off\""},{"ON","on","\"on\""}},1},
         {"HAZE",Section::Controls,"haze","PSX_HAZE",true,"FAR THINGS FADE INTO THE SKY OR THE DARK",
          {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
-        {"WATER",Section::Controls,"water_reflections","PSX_WATER",true,"WATER MIRRORS THE LEVEL AND RIPPLES",
-         {{"OFF","off","\"off\""},{"ON","on","\"on\""}},1},
         {"MOTION BLUR",Section::Controls,"motion_blur","PSX_MOTION_BLUR",true,"THE PICTURE SMEARS A LITTLE WHEN THE VIEW TURNS FAST",
          {{"OFF","off","\"off\""},{"ON","on","\"on\""}},0},
         {"COLOR",Section::Controls,"color","PSX_COLOR",true,"THE PICTURE'S TONE. BRIGHT LIFTS THE DARK END",

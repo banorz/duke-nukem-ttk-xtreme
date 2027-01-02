@@ -1,8 +1,8 @@
 <p align="center">
-  <img src=".github/readme/banner.jpg" alt="Duke Nukem: Time to Kill - Xtreme. A street at night under a lamp, captured in this build." width="100%">
+  <img src=".github/readme/banner.jpg" alt="Duke Nukem: Time to Kill - Overkill. A street at night under a lamp, captured in this build." width="100%">
 </p>
 
-# Duke Nukem: Time to Kill - Xtreme
+# Duke Nukem: Time to Kill - Overkill
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows-0078d4" alt="Platform: Windows">
@@ -11,13 +11,13 @@
   <img src="https://img.shields.io/badge/disc-SLUS--00583%20(USA)-555" alt="Disc: SLUS-00583 (USA)">
 </p>
 
-> **Xtreme is a separate fork** of
+> **Overkill is a separate fork** of
 > [Duke Nukem: Time to Kill - Recompiled](https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp)
 > by MusicMonsterMod. It is not the original project and is not supported by
 > its author. It has its own
-> [releases](https://github.com/banorz/duke-nukem-ttk-xtreme/releases) and its
-> own [bug reports](https://github.com/banorz/duke-nukem-ttk-xtreme/issues):
-> if something breaks in Xtreme, report it here, not there.
+> [releases](https://github.com/banorz/duke-nukem-ttk-overkill/releases) and its
+> own [bug reports](https://github.com/banorz/duke-nukem-ttk-overkill/issues):
+> if something breaks in Overkill, report it here, not there.
 
 **Duke's 1998 PlayStation adventure is a PC game now.** First or third person,
 mouse aim or gamepad, widescreen, up to 240 frames a second, with dynamic
@@ -174,8 +174,8 @@ the compiler, makes a Python environment, recompiles the disc and writes a
 launcher.
 
 ```bash
-git clone --recurse-submodules https://github.com/banorz/duke-nukem-ttk-xtreme.git
-cd duke-nukem-ttk-xtreme
+git clone --recurse-submodules https://github.com/banorz/duke-nukem-ttk-overkill.git
+cd duke-nukem-ttk-overkill
 ```
 
 **Windows.** Install Python 3.11 or newer and [MSYS2](https://www.msys2.org),

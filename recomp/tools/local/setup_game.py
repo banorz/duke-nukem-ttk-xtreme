@@ -69,7 +69,7 @@ def ensure_submodules():
         # A downloaded source archive has no submodules and no way to fetch them.
         raise SystemExit('The framework folders are empty: this is a source archive, not a git clone.\n'
                          'Get the source with:\n'
-                         '  git clone --recurse-submodules https://github.com/banorz/duke-nukem-ttk-xtreme.git')
+                         '  git clone --recurse-submodules https://github.com/banorz/duke-nukem-ttk-overkill.git')
     step('Fetching the framework (git submodules)')
     run(['git', 'submodule', 'update', '--init', '--recursive'])
 

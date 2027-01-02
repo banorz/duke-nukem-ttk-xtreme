@@ -248,7 +248,7 @@ static void camera_action(int action) {
         return;
     }
     // D10I2: above, classic, left, right.
-    // Xtreme: above, left, right. The classic height is no longer offered.
+    // Overkill: above, left, right. The classic height is no longer offered.
     shoulder=shoulder==0?-1:shoulder<0?1:0;
     const char* text=shoulder==0?"CAMERA: ABOVE":shoulder==camera_classic?"CAMERA: CLASSIC":shoulder<0?"CAMERA: LEFT SHOULDER":"CAMERA: RIGHT SHOULDER";
     host_osd_push_centered(text,1500);

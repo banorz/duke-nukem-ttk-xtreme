@@ -10,9 +10,9 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "Duke Nukem: Time to Kill - Recompiled"
+      VALUE "FileDescription", "Duke Nukem: Time to Kill - Overkill"
       VALUE "FileVersion", "@TTK_VERSION_TEXT@"
-      VALUE "ProductName", "Duke Nukem: Time to Kill - Recompiled"
+      VALUE "ProductName", "Duke Nukem: Time to Kill - Overkill"
       VALUE "ProductVersion", "@TTK_VERSION_TEXT@"
     END
   END

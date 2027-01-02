@@ -4,7 +4,7 @@ android {
     namespace = "org.dnttk.recomp"
     compileSdkVersion 35
     defaultConfig {
-        applicationId "it.banorz.xdnttk"
+        applicationId "it.banorz.dnttkoverkill"
         minSdkVersion 29
         targetSdkVersion 35
         versionCode 1

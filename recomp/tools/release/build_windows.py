@@ -40,7 +40,7 @@ def file_version(version):
 def resource(name, title, version, work, tool, icon=True):
     """Icon, UTF-8 paths and version data of a small program of ours, as an object."""
     text = (ROOT / 'assets/windows/app.rc.in').read_text().replace('@CMAKE_CURRENT_SOURCE_DIR@', ROOT.as_posix())
-    text = text.replace('@TTK_RC_VERSION@', file_version(version)).replace('@TTK_VERSION_TEXT@', version).replace('Duke Nukem: Time to Kill - Recompiled', title)
+    text = text.replace('@TTK_RC_VERSION@', file_version(version)).replace('@TTK_VERSION_TEXT@', version).replace('Duke Nukem: Time to Kill - Overkill', title)
     if icon:
         text += f'\n1 ICON "{(ROOT / "assets/psxrecomp.ico").as_posix()}"\n'
     (work / f'{name}.rc').write_text(text)
@@ -134,7 +134,7 @@ def main():
         run(sys.executable, ROOT / 'tools/local/game_code.py', 'build', '--recompiler', host / 'psxrecomp-game', '--jobs', a.jobs, '--optimize', '2',
             '--windows', '--gcc', clang, '--train', build / 'unused', '--objects', build / 'game-train', '--output', made)
         game_code.link_program(game_code.Compiler(clang, windows=True), tree / 'player-link', made, tree / EXE)
-    res = resource('start', 'Duke Nukem: Time to Kill - Recompiled', version, build, tools)
+    res = resource('start', 'Duke Nukem: Time to Kill - Overkill', version, build, tools)
     run(clang, '-O2', '-s', '-Wall', '-municode', '-mwindows', '-static', '-o', build / 'duke-ttk.exe', ROOT / 'tools/release/launcher.c', res)
     return 0
 

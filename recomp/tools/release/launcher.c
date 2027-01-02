@@ -31,7 +31,7 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, PWSTR args, int show) {
             wcscpy(text, L"The game's folder is incomplete. Please unpack the download again.");
         else
             _snwprintf(text, 255, L"Windows could not start the game (error %lu).\n\nPlease start it again.", error);
-        MessageBoxW(NULL, text, L"Duke Nukem: Time to Kill - Recompiled", MB_ICONERROR);
+        MessageBoxW(NULL, text, L"Duke Nukem: Time to Kill - Overkill", MB_ICONERROR);
         return 1;
     }
     WaitForSingleObject(child.hProcess, INFINITE);

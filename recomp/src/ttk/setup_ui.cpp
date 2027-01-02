@@ -159,11 +159,11 @@ SDL_Texture* load(SDL_Renderer* r,const char* argv0,const char* name) {
 extern "C" int ttk_setup_ui_main(int argc,char** argv) {
     (void)argc;
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER,"1");
-    SDL_SetAppMetadata("Duke Nukem: Time to Kill - Recompiled",nullptr,PSX_APP_ID);
+    SDL_SetAppMetadata("Duke Nukem: Time to Kill - Overkill",nullptr,PSX_APP_ID);
     if(!SDL_Init(SDL_INIT_VIDEO)) {std::fprintf(stderr,"setup window: %s\n",SDL_GetError());return 1;}
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     SDL_Window* window=nullptr;SDL_Renderer* r=nullptr;
-    if(!SDL_CreateWindowAndRenderer("Duke Nukem: Time to Kill - Recompiled",int(W),int(H),SDL_WINDOW_RESIZABLE,&window,&r)) {
+    if(!SDL_CreateWindowAndRenderer("Duke Nukem: Time to Kill - Overkill",int(W),int(H),SDL_WINDOW_RESIZABLE,&window,&r)) {
         std::fprintf(stderr,"setup window: %s\n",SDL_GetError());SDL_Quit();return 1;
     }
     SDL_SetRenderVSync(r,1);

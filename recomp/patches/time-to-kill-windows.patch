@@ -221,7 +221,7 @@ index 0000000..89e033a
 +#endif /* _WIN32 || __ANDROID__ */
 +#endif
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
-index 0de3bb5..88bc950 100644
+index 0de3bb5..75e7b22 100644
 --- a/runtime/include/mod_plugins.h
 +++ b/runtime/include/mod_plugins.h
 @@ -458,6 +458,9 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
@@ -234,7 +234,18 @@ index 0de3bb5..88bc950 100644
  int psx_mod_gpu_host_vertex_mode(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage, uint32_t mode);
  /* Time to Kill D41A (dynamic lighting): the world-space position of a host
   * vertex just described with one of the calls above (same addr and word),
-@@ -516,6 +519,16 @@ void psx_mod_gpu_set_shadows(const PSXModShadow *s, int n);
+@@ -496,6 +499,10 @@ int psx_mod_gpu_host_vertex_world_normal_surface(uint32_t addr, uint32_t word, f
+ #define PSX_MOD_MAX_LIGHTS 32
+ typedef struct { float x, y, z, radius, r, g, b, flags; } PSXModLight;
+ void psx_mod_gpu_set_lights(const PSXModLight *lights, int n, float ambient);
++/* Overkill: this image's view for the scene pass (gpu_ssr.inc): the nine
++ * world-to-view terms (rows right, down, forward; any one scale) and the eye
++ * in the world. Travels with the image like its lights. NULL: no view. */
++void psx_mod_gpu_set_view(const float *v12);
+ /* Time to Kill D41F (shadows): a light whose flags carry a shadow slot
+  * (flags = wrap bit 1 + 2 * (slot + 1)) is stopped by the shadow mesh: the
+  * renderer keeps a cube depth map per slot, rendered from the light's world
+@@ -516,6 +523,16 @@ void psx_mod_gpu_set_shadows(const PSXModShadow *s, int n);
   * shape of the occluding triangles, anti-aliased), 0 simple (one texel),
   * 2 reference (developer: the exact test at every pixel). */
  void psx_mod_gpu_set_shadow_edges(int smooth);
@@ -3674,7 +3685,7 @@ index 0000000..dfc5639
 +    }
 +}
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index 3851b80..ee715d7 100644
+index 3851b80..b6a1be1 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
 @@ -3637,6 +3637,7 @@ extern void gl_set_host_depth(int mode, const float *z);
@@ -3685,7 +3696,23 @@ index 3851b80..ee715d7 100644
  extern void gl_set_host_clut_bank(int on);   /* D08A46 */
  extern void gl_set_host_world(int enabled, const float *w, const float *n);
  extern void gl_set_host_surface(uint32_t surf);   /* D41M */
-@@ -3776,7 +3777,7 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
+@@ -3744,6 +3745,15 @@ void psx_mod_gpu_set_lights(const PSXModLight *lights, int n, float ambient) {
+     if (!host_light_backend()) return;
+     gl_set_lights(lights, n, ambient);
+ }
++extern void render_replay_record_view(const float *v);
++extern void gl_set_view(const float *v);
++void psx_mod_gpu_set_view(const float *v12) {
++    static const float none[12];
++    if (!v12) v12 = none;
++    if (g_render_replay_record) { render_replay_record_view(v12); return; }
++    if (!host_light_backend()) return;
++    gl_set_view(v12);
++}
+ /* D41F: the image's shadowed lights (before its psx_mod_gpu_set_lights). */
+ extern void render_replay_record_shadows(const PSXModShadow *s, int n);
+ extern void gl_set_shadows(const void *s, int n);
+@@ -3776,7 +3786,7 @@ int psx_mod_gpu_host_vertex_foreign(uint32_t addr, uint32_t word, int32_t x16, i
  /* Time to Kill D08A44: an explicit mode word (mod_plugins.h). */
  int psx_mod_gpu_host_vertex_mode(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage, uint32_t mode) {
      if ((mode & 3u) == 3u) mode &= ~3u;
@@ -3694,7 +3721,7 @@ index 3851b80..ee715d7 100644
  }
  int psx_mod_gpu_host_vertex_depth_only(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z, float u, float v, float depth_z, float coverage) {
      return host_vertex_mode(addr, word, x16, y16, z, u, v, depth_z, coverage, 2);
-@@ -3852,6 +3853,7 @@ static int host_precise_triangle(const int idx[3], const int32_t vx[3], const in
+@@ -3852,6 +3862,7 @@ static int host_precise_triangle(const int idx[3], const int32_t vx[3], const in
      gl_set_host_coverage(fminf(e[0]->coverage, fminf(e[1]->coverage, e[2]->coverage)));
      gl_set_host_bank((e[0]->depth_mode & e[1]->depth_mode & e[2]->depth_mode & 4) != 0);
      gl_set_host_remap((e[0]->depth_mode & e[1]->depth_mode & e[2]->depth_mode & 8) != 0);   /* D08A44 */
@@ -7409,7 +7436,7 @@ index 0000000..eb18991
 +
 +extern "C" const GpuDev gpu_dev_vulkan = {"vulkan", "Vulkan", "vulkan-shaders", vk_init, vk_context, vk_attach, vk_exec, dev_idle};
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 21c96c9..f2630de 100644
+index 21c96c9..06e0098 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -1,5 +1,6 @@
@@ -7443,7 +7470,23 @@ index 21c96c9..f2630de 100644
  /* Time to Kill D08A46: this triangle's palette is in the title's second bank,
   * its texels in VRAM (gpu.c host vertex mode bit 16; v_depth +8). */
  static int s_host_clut_bank = 0;
-@@ -2374,7 +2385,7 @@ static const char *TEX_FS =
+@@ -1028,6 +1039,15 @@ static void light_mask_prepare(void);   /* D23O */
+ static uint32_t sh_classify_tri(const float *w, uint32_t *mask);   /* D41F2 */
+ static void sh_classify_stats(void);
+ static void bk_take(void);
++/* Overkill: the view of the image this instance is drawing (gpu_ssr.inc). */
++static float s_view[12];
++static int s_view_ok = 0;
++void gl_set_view(const float *v) {
++    s_view_ok = 0;
++    if (!v) return;
++    memcpy(s_view, v, sizeof s_view);
++    for (int i = 0; i < 9; i++) if (v[i] != 0.f) s_view_ok = 1;
++}
+ void gl_set_lights(const void *lights, int n, float ambient) {
+     const GLLightIn *l = (const GLLightIn *)lights;
+     const int stall = psx_stall_enter(PSX_STALL_UPLOAD);
+@@ -2374,7 +2394,7 @@ static const char *TEX_FS =
      "uniform int u_semimode;  /* PS1 blend mode; drives dual-source factors */\n"
      "uniform ivec4 u_twin;    /* texture window: mask_x, mask_y, off_x, off_y */\n"
      "uniform int u_maskset;   /* GP0(E6h) set-mask: OR bit15 into output */\n"
@@ -7452,7 +7495,7 @@ index 21c96c9..f2630de 100644
      "uniform float u_shift;\n"
      "int vram_at(int x, int y){\n"
      "  if ((v_depth & 4) != 0) return int(texelFetch(u_foreign, ivec2(x & 1023, y & 511), 0).r);\n"
-@@ -2420,11 +2431,43 @@ static const char *TEX_FS =
+@@ -2420,11 +2440,43 @@ static const char *TEX_FS =
      "   * AND this prim's packet carried full GTE projection provenance, so the\n"
      "   * default is the PS1's affine (noperspective) mapping. */\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -7496,7 +7539,7 @@ index 21c96c9..f2630de 100644
      "  } else {\n"
      "    /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base\n"
      "     * (cutout + STP authority), the neighbours lie toward the sub-texel\n"
-@@ -2438,6 +2481,10 @@ static const char *TEX_FS =
+@@ -2438,6 +2490,10 @@ static const char *TEX_FS =
      "    float fx = uv.x - float(iu) - 0.5, fy = uv.y - float(iv) - 0.5;\n"
      "    int sx = fx < 0.0 ? -1 : 1, sy = fy < 0.0 ? -1 : 1;\n"
      "    fx = abs(fx); fy = abs(fy);\n"
@@ -7507,7 +7550,7 @@ index 21c96c9..f2630de 100644
      "    int c00 = fetch_texel(iu, iv);\n"
      "    if (c00 == 0) discard;\n"
      "    int c10 = fetch_texel(iu + sx, iv);\n"
-@@ -2462,7 +2509,15 @@ static const char *TEX_FS =
+@@ -2462,7 +2518,15 @@ static const char *TEX_FS =
      "  }\n"
      "  if (u_semipass == 1 && stp == 1) discard;\n"
      "  if (u_semipass == 2 && stp == 0) discard;\n"
@@ -7524,7 +7567,7 @@ index 21c96c9..f2630de 100644
      "#if SH_LIGHTS\n"
      "    if (v_lit != 0 && (u_nlights > 0 || u_amb != 1.0 || (u_bk_on != 0 && v_surf != 0u))) {\n"
      "      /* D41D: emitter texels (bright and strongly colored: sign letters,\n"
-@@ -2479,13 +2534,13 @@ static const char *TEX_FS =
+@@ -2479,13 +2543,13 @@ static const char *TEX_FS =
      "      /* D41AC developer view (PSX_EMITTER_VIEW=1): the emitter test's catch,\n"
      "       * magenta on the world, green on models (shading normals), over gray;\n"
      "       * 2: the texel itself, unlit. */\n"
@@ -7540,7 +7583,7 @@ index 21c96c9..f2630de 100644
      /* Time to Kill D08A44: Duke 3D's night-vision look for a creature (its
       * palette 6 at shade 0): no light or shade, the texel's luminance inverted
       * onto a pale-lime ramp, so dark texels glow brightest. */
-@@ -2552,7 +2607,7 @@ static const char *ZPRE_FS =
+@@ -2552,7 +2616,7 @@ static const char *ZPRE_FS =
      "void main(){\n"
      "  if (v_coverage < 1.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056,0.00583715)))) >= v_coverage) discard;\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -7549,7 +7592,7 @@ index 21c96c9..f2630de 100644
      "    if (fetch_texel(int(floor(uv.x)), int(floor(uv.y))) == 0) discard;\n"
      "  } else {\n"
      "    uv += vec2(u_shift);\n"
-@@ -4267,6 +4322,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4267,6 +4331,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
      if (clut_bank) depth += 8;
      const int remap = texpage != 0x8000 && s_host_remap;   /* D08A44 */
      if (remap) s_remap_seen = 1;
@@ -7557,7 +7600,7 @@ index 21c96c9..f2630de 100644
  
      flush_cpu_upload();   /* if a CPU->VRAM upload is pending it flushes the batch first */
      if (texpage != 0x8000 && !foreign) flush_pack_if_sampling(base_x, base_y, depth & 3, clut_bank ? base_x : clut_x, clut_bank ? base_y : clut_y);  /* flushes batch iff it must pack */
-@@ -4383,7 +4439,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -4383,7 +4448,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              vp->tpage[0] = (uint16_t)base_x; vp->tpage[1] = (uint16_t)base_y;
              vp->clut[0] = clut_x;            vp->clut[1] = clut_y;
              for (int k = 0; k < 4; k++) vp->limits[k] = (uint8_t)lim[k];   /* 0..255 */
@@ -7566,7 +7609,7 @@ index 21c96c9..f2630de 100644
              vp->drs[2] = (uint8_t)(semi >= 0 ? semi + 1 : 0); vp->drs[3] = (uint8_t)((s_hw_valid && !rawtex && !remap) ? 1 + s_hs_noemit : 0);
              vp->wp[0] = s_hw_valid ? s_hw[i*3+0] : 0.0f; vp->wp[1] = s_hw_valid ? s_hw[i*3+1] : 0.0f; vp->wp[2] = s_hw_valid ? s_hw[i*3+2] : 0.0f;
              vp->wn[0] = s_hn_valid ? s_hn[i*3+0] : 0.0f; vp->wn[1] = s_hn_valid ? s_hn[i*3+1] : 0.0f; vp->wn[2] = s_hn_valid ? s_hn[i*3+2] : 0.0f;
-@@ -4616,7 +4672,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
+@@ -4616,7 +4681,7 @@ static int  glb_scale(void) { return s_scale; }   /* real internal SSAA scale (w
                                                        native-wide CPU present path + gr_scale() callers
                                                        need the true scale — the FBO-direct present is
                                                        unaffected since it never reads gr_scale()) */
@@ -7575,7 +7618,7 @@ index 21c96c9..f2630de 100644
  static int  glb_texture_filter(void) { return s_tex_filter; }
  
  static void glb_set_semi_transparency(int e, int m) { s_semi_en = e; s_semi_mode = m & 3; sw_set_semi_transparency(e, m); }
-@@ -4712,7 +4768,7 @@ static void glb_set_draw_offset(int x,int y) {
+@@ -4712,7 +4777,7 @@ static void glb_set_draw_offset(int x,int y) {
   * SW @ 1× for authority, then GPU @ s_scale for present quality. */
  /* The sub-pixel / perspective override describes exactly one triangle; drop it
   * once that triangle has been submitted so a later prim can never inherit it. */
@@ -7584,7 +7627,7 @@ index 21c96c9..f2630de 100644
  
  static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col) {
      s_lm_untex++; if (s_hw_valid) s_lm_untex_w++;
-@@ -5836,7 +5892,7 @@ static int init_gpu_raster(void) {
+@@ -5836,7 +5901,7 @@ static int init_gpu_raster(void) {
          char nvdef[128], nvdef1[128];
          /* D41AC developer PSX_EMITTER_VIEW=1: tint what the emitter test catches; 2: the raw texel. */
          const char *emv = getenv("PSX_EMITTER_VIEW");
@@ -7593,7 +7636,7 @@ index 21c96c9..f2630de 100644
          snprintf(nvdef, sizeof nvdef, "#define NV_REMAP 0\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(nvdef1, sizeof nvdef1, "#define NV_REMAP 1\n#define NV_HI %.4f\n#define NV_K %.4f\n#define SH_EMV %d\n#define SH_LOOP %d\n#define SH_BAKE1 %d\n", nv_hi, nv_k, emv_on, !noloop, bake1);
          snprintf(def, sizeof def, "#define SH_EXACT %d\n#define SH_SHADOWS %d\n#define SH_LIGHTS %d\n#define SH_REF %d\n#define SH_CLV %d\n%s", lv < 1, lv < 2, lv < 3, rf && rf[0] == '1',
-@@ -6984,6 +7040,11 @@ static void gl_perf_init(void) {
+@@ -6984,6 +7049,11 @@ static void gl_perf_init(void) {
      {
          const char *enabled = getenv("PSX_GL_PERF");
          if (enabled && enabled[0] == '0') return;
@@ -7605,7 +7648,7 @@ index 21c96c9..f2630de 100644
      }
      if (!p_glGenQueries || !p_glBeginQuery || !p_glEndQuery || !p_glGetQueryObjectui64v) return;
      p_glGenQueries(GLPERF_NBUF, s_pf_scene_q);
-@@ -8386,7 +8447,9 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
+@@ -8386,7 +8456,9 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
  /* Copy a displayed-frame rect (native coords) of the current present path into
   * an rp texture. y is the top of the band to copy. */
  static int rp_copy_band_body(int slot, int y);
@@ -7616,7 +7659,7 @@ index 21c96c9..f2630de 100644
  static int dev_skip_bits(void) { static int v = -1; if (v < 0) { const char *e = getenv("PSX_GL_DEV_SKIP"); v = e ? atoi(e) : 0; } return v; }
  /* D23V (Time to Kill): a redraw's wide band straight into the cache image:
   * the two margins from the wide surface and the center from the canonical
-@@ -8967,6 +9030,12 @@ static double rp_present_hz(void) {
+@@ -8967,6 +9039,12 @@ static double rp_present_hz(void) {
  static int s_rp_grid_on = -1;
  static uint64_t s_rp_anchor_t = 0;   /* when the blank's time was last measured */
  static int s_rp_blank_old = 0;       /* D24W4: measured before the window was away */
@@ -7629,7 +7672,7 @@ index 21c96c9..f2630de 100644
  /* The window is in front again. The display may be driven another way than
   * before (the compositor in between or not), so the next measured blank is
   * taken as it is; a quarter of the way each time needs many of them. Until
-@@ -9069,9 +9138,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9069,9 +9147,31 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              s_rp_replays++;
          }
      }
@@ -7661,7 +7704,7 @@ index 21c96c9..f2630de 100644
      do s_rp_next_deadline += period; while (s_rp_next_deadline <= now);
      /* Time to Kill D17BH: with vsync the panel's refresh and this wall-clock
       * cadence are two clocks. A swap that waited over 1 ms returned at a
-@@ -9083,26 +9174,55 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9083,26 +9183,55 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
       * late present costs only its own refresh, never a chain of waits. */
      s_rp_last_present_t = SDL_GetPerformanceCounter();
      if (s_swap_interval != 0 && s_rp_host_hz >= 1.0) {
@@ -7723,7 +7766,7 @@ index 21c96c9..f2630de 100644
              uint64_t step = s_rp_div > 1 ? (uint64_t)s_rp_div : 1u;
              /* Time to Kill D23AG: a fixed rate whose period is a whole number
               * of refreshes (FRAME RATE 60 on a 180 or 120 Hz panel, 90 on
-@@ -9111,7 +9231,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
+@@ -9111,7 +9240,52 @@ uint64_t gl_renderer_rp_tick(uint64_t now) {
              const double ratio = s_rp_host_hz / target;
              const double whole = floor(ratio + 0.5);
              if (whole > (double)step && fabs(ratio - whole) <= 0.02 * whole) step = (uint64_t)whole;
@@ -7777,7 +7820,7 @@ index 21c96c9..f2630de 100644
          }
      }
      return s_rp_next_deadline;
-@@ -9791,7 +9956,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
+@@ -9791,7 +9965,7 @@ static void gl_draw_menu_layer(int ww, int wh) {
          gs_use_prog(s_ml_prog);
          p_glUniform1i(s_ml_uAtlas, 0);
          p_glUniform1f(s_ml_uShift, 0.5f / (float)S - 1.0f / 64.0f);
@@ -7786,7 +7829,7 @@ index 21c96c9..f2630de 100644
          gs_bind_vao(s_ml_vao);
          p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_ml_vbo);
          p_glBufferData(PSXGL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * 3 * 12 * sizeof(float)), verts, PSXGL_STREAM_DRAW);
-@@ -10420,6 +10585,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
+@@ -10420,6 +10594,8 @@ static void gl_draw_movie(int ww, int wh, int top) {
      s_mv_draws++;
  }
  
@@ -7795,7 +7838,7 @@ index 21c96c9..f2630de 100644
  static void gl_swap_with_osd(void) {
      /* Replay deadlines also run between VBlanks, before the main present gate. */
      if (!ttk_load_ui_present_ready()) return;
-@@ -10427,6 +10594,9 @@ static void gl_swap_with_osd(void) {
+@@ -10427,6 +10603,9 @@ static void gl_swap_with_osd(void) {
          int ww = 0, wh = 0;
          SDL_GL_GetDrawableSize(s_win, &ww, &wh);
          if (ww > 0 && wh > 0) {
@@ -7805,7 +7848,7 @@ index 21c96c9..f2630de 100644
              gs_window();
              gl_draw_automap(ww, wh);      /* D70: the level map, over the picture, under the menu layer */
              gs_window();
-@@ -10542,6 +10712,7 @@ static void gl_swap_with_osd(void) {
+@@ -10542,6 +10721,7 @@ static void gl_swap_with_osd(void) {
              gl_draw_present_hold(ww, wh);    /* D17U1: a held picture, fading under the tint */
              gl_draw_present_shear(ww, wh);   /* D36Q: the time slip, under its tint */
              gl_draw_present_tint(ww, wh);
@@ -7813,13 +7856,13 @@ index 21c96c9..f2630de 100644
              gs_window();
              gl_draw_movie(ww, wh, 1);     /* D18F: a console preview, over the menu and the tint */
              {
-@@ -11060,6 +11231,26 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
+@@ -11060,6 +11240,26 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
          s_last_dw = g_wide_w; s_last_dh = disp_h;
          return 1;
      }
 +    int fx_shown = 0;
 +    if (band_fx_wanted()) {
-+        /* Xtreme: the band effects (gpu_ssr.inc, gpu_ao.inc) work on a cache
++        /* Overkill: the band effects (gpu_ssr.inc, gpu_ao.inc) work on a cache
 +         * image; at the original rate the picture takes that way too. */
 +        s_rp_path = GL_PRES_WIDE; s_rp_base_x = disp_x; s_rp_w = g_wide_w; s_rp_h = disp_h;
 +        s_rp_linear = linear; s_rp_force_4_3 = 0;
@@ -8767,10 +8810,10 @@ index 0000000..63df8c2
 +#endif
 diff --git a/runtime/src/gpu_ssr.inc b/runtime/src/gpu_ssr.inc
 new file mode 100644
-index 0000000..e2dbd09
+index 0000000..d571d45
 --- /dev/null
 +++ b/runtime/src/gpu_ssr.inc
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,341 @@
 +/* Reflections on floors, included by gpu_gl_renderer.c after gpu_ao.inc. Runs
 + * on a frame's band right after it has been copied into its cache image,
 + * before ambient occlusion, on the depth the host triangles left.
@@ -8937,9 +8980,9 @@ index 0000000..e2dbd09
 +    "      float k = 1.0 - h / rr; k *= k;\n"
 +    "      float te = min(pl, b + rr), ts = max(0.0, b - rr);\n"
 +    "      if (te <= ts) continue;\n"
-+    "      air += u_l[i * 2 + 1].rgb * (k * (atan((te - b) / h) - atan((ts - b) / h)) * rr / h * 0.0055);\n"
++    "      air += u_l[i * 2 + 1].rgb * (k * k * (te - ts) / rr * 0.05);   /* a wide, even glow: a light's place is not its lamp's */\n"
 +    "    }\n"
-+    "    rgb += min(air, vec3(0.32)) * u_fx.y;\n"
++    "    rgb += min(air, vec3(0.14)) * u_fx.y;\n"
 +    "  }\n"
 +    "  frag = vec4(clamp(rgb, 0.0, 1.0), c.a);\n"
 +    "}\n";
@@ -8992,9 +9035,8 @@ index 0000000..e2dbd09
 +    const float fx[5] = { ssr_fx(0), ssr_fx(1), ssr_fx(2), ssr_fx(3), ssr_fx(4) };
 +    const int refl = ssr_reflect();
 +    if ((!refl && fx[0] + fx[1] + fx[2] + fx[3] + fx[4] == 0.f) || broken || !band_vao() || !s_rp_fbo[slot] || !s_rp_tex[slot]) return;
-+    float up[3] = { (float)__atomic_load_n(&g_psx_view_up[0], __ATOMIC_RELAXED) / 10000.f,
-+                          (float)__atomic_load_n(&g_psx_view_up[1], __ATOMIC_RELAXED) / 10000.f,
-+                          (float)__atomic_load_n(&g_psx_view_up[2], __ATOMIC_RELAXED) / 10000.f };
++    if (!s_view_ok) return;   /* no level in play in this image */
++    float up[3] = { -s_view[1], -s_view[4], -s_view[7] };
 +    const float ul = sqrtf(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
 +    if (ul < 1e-4f) return;   /* no level in play */
 +    up[0] /= ul; up[1] /= ul; up[2] /= ul;   /* the title's rows may be fixed point */
@@ -9067,7 +9109,7 @@ index 0000000..e2dbd09
 +     * view rows (right, down, forward), each row made one long. */
 +    float m[9];
 +    for (int i = 0; i < 3; i++) {
-+        float a = (float)__atomic_load_n(&g_psx_view[3 * i], __ATOMIC_RELAXED), b = (float)__atomic_load_n(&g_psx_view[3 * i + 1], __ATOMIC_RELAXED), c = (float)__atomic_load_n(&g_psx_view[3 * i + 2], __ATOMIC_RELAXED);
++        float a = s_view[3 * i], b = s_view[3 * i + 1], c = s_view[3 * i + 2];
 +        const float len = sqrtf(a * a + b * b + c * c);
 +        if (len < 1e-4f) { a = i == 0; b = i == 1; c = i == 2; } else { a /= len; b /= len; c /= len; }
 +        m[3 * i] = a; m[3 * i + 1] = b; m[3 * i + 2] = c;
@@ -9075,9 +9117,11 @@ index 0000000..e2dbd09
 +    p_glUniform3f(s_ssr_uMx, m[0], m[3], m[6]);
 +    p_glUniform3f(s_ssr_uMy, m[1], m[4], m[7]);
 +    p_glUniform3f(s_ssr_uMz, m[2], m[5], m[8]);
-+    p_glUniform3f(s_ssr_uEye, (float)(__atomic_load_n(&g_psx_eye[0], __ATOMIC_RELAXED) & 0xFFFF), 0.f, (float)(__atomic_load_n(&g_psx_eye[2], __ATOMIC_RELAXED) & 0xFFFF));
++    p_glUniform3f(s_ssr_uEye, fmodf(s_view[9], 65536.f), 0.f, fmodf(s_view[11], 65536.f));
 +    p_glUniform4f(s_ssr_uFx, fx[0], fx[1], fx[2], fx[3]);
-+    p_glUniform4f(s_ssr_uW, fx[4] * 0.8f, (float)(SDL_GetTicks() % 600000u) / 1000.f, 0.f, 0.f);
++    /* Water is off until the scene marks its water: told by colour alone, a
++     * floor under blue light passed for it. */
++    p_glUniform4f(s_ssr_uW, 0.f * fx[4], (float)(SDL_GetTicks() % 600000u) / 1000.f, 0.f, 0.f);
 +    /* This image's lights (eye-relative, in the world's axes) before the eye. */
 +    float lv[GL_MAX_LIGHTS * 8];
 +    const int nl = s_light_n < 0 ? 0 : s_light_n > GL_MAX_LIGHTS ? GL_MAX_LIGHTS : s_light_n;
@@ -9108,7 +9152,7 @@ index 0000000..e2dbd09
 +extern int g_psx_bloom_gate;
 +static int band_fx_wanted(void) {
 +    if (!__atomic_load_n(&g_psx_bloom_gate, __ATOMIC_RELAXED)) return 0;
-+    if (!(g_psx_view_up[0] | g_psx_view_up[1] | g_psx_view_up[2])) return 0;
++    if (!s_view_ok) return 0;
 +    return ao_mode() || ssr_reflect() || ssr_fx(0) + ssr_fx(1) + ssr_fx(2) + ssr_fx(3) + ssr_fx(4) > 0.f;
 +}
 diff --git a/runtime/src/gpu_vk_renderer.c b/runtime/src/gpu_vk_renderer.c
@@ -9560,10 +9604,10 @@ index d718926..38d3103 100644
  void psx_rl_snapshot_drop(PsxRlSnapshot *s) {
      if (s && atomic_fetch_sub(&s->refs, 1) == 1) snapshot_free(s);
 diff --git a/runtime/src/render_copy/rc2_names.h b/runtime/src/render_copy/rc2_names.h
-index 3462efa..d3de040 100644
+index 3462efa..746737e 100644
 --- a/runtime/src/render_copy/rc2_names.h
 +++ b/runtime/src/render_copy/rc2_names.h
-@@ -151,6 +151,7 @@
+@@ -151,10 +151,12 @@
  #define gl_set_host_coverage rc2_gl_set_host_coverage
  #define gl_set_host_depth rc2_gl_set_host_depth
  #define gl_set_host_remap rc2_gl_set_host_remap
@@ -9571,11 +9615,32 @@ index 3462efa..d3de040 100644
  #define gl_set_host_surface rc2_gl_set_host_surface
  #define gl_set_host_world rc2_gl_set_host_world
  #define gl_set_lamp_levels rc2_gl_set_lamp_levels
+ #define gl_set_lights rc2_gl_set_lights
++#define gl_set_view rc2_gl_set_view
+ #define gl_set_precise_uv rc2_gl_set_precise_uv
+ #define gl_set_shadows rc2_gl_set_shadows
+ #define gl_shadow_counters rc2_gl_shadow_counters
+@@ -356,6 +358,7 @@
+ #define psx_mod_gpu_host_vertex_world_surface rc2_psx_mod_gpu_host_vertex_world_surface
+ #define psx_mod_gpu_set_lamp_levels rc2_psx_mod_gpu_set_lamp_levels
+ #define psx_mod_gpu_set_lights rc2_psx_mod_gpu_set_lights
++#define psx_mod_gpu_set_view rc2_psx_mod_gpu_set_view
+ #define psx_mod_gpu_set_shadows rc2_psx_mod_gpu_set_shadows
+ #define psx_mod_live_draw_blind rc2_psx_mod_live_draw_blind
+ #define psx_mod_live_draw_skip_arm rc2_psx_mod_live_draw_skip_arm
+@@ -444,6 +447,7 @@
+ #define render_replay_record_host_world_surface rc2_render_replay_record_host_world_surface
+ #define render_replay_record_lamp_levels rc2_render_replay_record_lamp_levels
+ #define render_replay_record_lights rc2_render_replay_record_lights
++#define render_replay_record_view rc2_render_replay_record_view
+ #define render_replay_record_shadows rc2_render_replay_record_shadows
+ #define render_replay_record_splice rc2_render_replay_record_splice
+ #define render_replay_record_words rc2_render_replay_record_words
 diff --git a/runtime/src/render_copy/rc_names.h b/runtime/src/render_copy/rc_names.h
-index 3e68b7d..1c540f7 100644
+index 3e68b7d..a1fb60e 100644
 --- a/runtime/src/render_copy/rc_names.h
 +++ b/runtime/src/render_copy/rc_names.h
-@@ -151,6 +151,7 @@
+@@ -151,10 +151,12 @@
  #define gl_set_host_coverage rc_gl_set_host_coverage
  #define gl_set_host_depth rc_gl_set_host_depth
  #define gl_set_host_remap rc_gl_set_host_remap
@@ -9583,6 +9648,64 @@ index 3e68b7d..1c540f7 100644
  #define gl_set_host_surface rc_gl_set_host_surface
  #define gl_set_host_world rc_gl_set_host_world
  #define gl_set_lamp_levels rc_gl_set_lamp_levels
+ #define gl_set_lights rc_gl_set_lights
++#define gl_set_view rc_gl_set_view
+ #define gl_set_precise_uv rc_gl_set_precise_uv
+ #define gl_set_shadows rc_gl_set_shadows
+ #define gl_shadow_counters rc_gl_shadow_counters
+@@ -356,6 +358,7 @@
+ #define psx_mod_gpu_host_vertex_world_surface rc_psx_mod_gpu_host_vertex_world_surface
+ #define psx_mod_gpu_set_lamp_levels rc_psx_mod_gpu_set_lamp_levels
+ #define psx_mod_gpu_set_lights rc_psx_mod_gpu_set_lights
++#define psx_mod_gpu_set_view rc_psx_mod_gpu_set_view
+ #define psx_mod_gpu_set_shadows rc_psx_mod_gpu_set_shadows
+ #define psx_mod_live_draw_blind rc_psx_mod_live_draw_blind
+ #define psx_mod_live_draw_skip_arm rc_psx_mod_live_draw_skip_arm
+@@ -444,6 +447,7 @@
+ #define render_replay_record_host_world_surface rc_render_replay_record_host_world_surface
+ #define render_replay_record_lamp_levels rc_render_replay_record_lamp_levels
+ #define render_replay_record_lights rc_render_replay_record_lights
++#define render_replay_record_view rc_render_replay_record_view
+ #define render_replay_record_shadows rc_render_replay_record_shadows
+ #define render_replay_record_splice rc_render_replay_record_splice
+ #define render_replay_record_words rc_render_replay_record_words
+diff --git a/runtime/src/render_replay.c b/runtime/src/render_replay.c
+index 5a90408..f981946 100644
+--- a/runtime/src/render_replay.c
++++ b/runtime/src/render_replay.c
+@@ -215,6 +215,12 @@ void render_replay_record_lights(const PSXModLight *lights, int n, float ambient
+     if (n) memcpy(&p[1], lights, sizeof(PSXModLight) * (size_t)n);
+     rec_item(7u, p, 1u + (uint32_t)n * 8u);
+ }
++/* Overkill: kind 10 the image's view (12 floats). */
++void render_replay_record_view(const float *v) {
++    uint32_t p[12];
++    memcpy(p, v, sizeof p);
++    rec_item(10u, p, 12u);
++}
+ /* D41F: kind 8 the image's shadowed lights (6 words each). */
+ void render_replay_record_shadows(const PSXModShadow *s, int n) {
+     uint32_t p[PSX_MOD_SHADOW_SLOTS * 6 + 1];
+@@ -282,7 +288,9 @@ static int feed_stream(const uint32_t *stream, uint32_t n);
+  * emulation thread lit the loading logo differently (PSX_RT_VALIDATE, up to 11
+  * levels at RELIT). Walked images send their own, so they are unchanged. */
+ extern void gl_set_lights(const void *lights, int n, float ambient);
++extern void gl_set_view(const float *v);
+ static void replay_light_state_reset(void) {
++    gl_set_view(NULL);
+     static const float eye[3] = { 0.0f, 0.0f, 0.0f };
+     gl_set_lights(NULL, 0, 1.0f);
+     gl_set_lamp_levels(eye, 1.0f, NULL, 0);
+@@ -336,6 +344,9 @@ static int feed_stream(const uint32_t *stream, uint32_t n) {
+                 gl_set_lamp_levels(eye, gain, (const float *)&stream[i + 4], (int)((count - 4) / 3));
+             }
+             break;
++        case 10:
++            if (count == 12) gl_set_view((const float *)&stream[i]);
++            break;
+         case 7:
+             if (count >= 1 && (count - 1) % 8 == 0 && (count - 1) / 8 <= PSX_MOD_MAX_LIGHTS) {
+                 float amb; memcpy(&amb, &stream[i], 4);
 diff --git a/runtime/src/render_thread.c b/runtime/src/render_thread.c
 index 5e3df6b..4a088f8 100644
 --- a/runtime/src/render_thread.c

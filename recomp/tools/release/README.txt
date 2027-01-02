@@ -1,4 +1,4 @@
-Duke Nukem: Time to Kill - Recompiled
+Duke Nukem: Time to Kill - Overkill
 
 1. Put your own disc image of the USA game (SLUS-00583) in a folder named
    "game" beside this file: .cue with .bin, .img with .ccd, .bin or .chd.

@@ -757,12 +757,18 @@ static void lights_upload(bool valid,const double m[9],const double eye[3]) {
     // None here is the bake's own inactive state: no channel lamps, gain 1.
     static const float no_eye[3]={0,0,0};
     psx_mod_gpu_set_light_budget(light_budget_on() ? 1 : 0);   // D41AD
-    // Xtreme: bloom only over the level in play, never over a menu or a
+    // Overkill: bloom only over the level in play, never over a menu or a
     // briefing that the game draws into its own picture.
     psx_mod_gpu_set_post(5,valid && gameplay_context() ? 1 : 0);
     // Up as the eye sees it, for the floor reflections (the world's -Y
     // through the view rows right, down, forward); none outside a level.
     for(int i=0;i<3;++i) psx_mod_gpu_set_post(6+i,valid && m ? (int)std::lround(-m[3*i+1]*10000) : 0);
+    if(valid && m && eye) {
+        float v12[12];
+        for(int i=0;i<9;++i) v12[i]=(float)m[i];
+        for(int i=0;i<3;++i) v12[9+i]=(float)eye[i];
+        psx_mod_gpu_set_view(v12);
+    } else psx_mod_gpu_set_view(nullptr);
     if(valid && m && eye) {
         for(int i=0;i<9;++i) psx_mod_gpu_set_post(10+i,(int)std::lround(m[i]*10000));
         for(int i=0;i<3;++i) psx_mod_gpu_set_post(19+i,(int)std::lround(eye[i]));

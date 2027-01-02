@@ -1,4 +1,4 @@
-Duke Nukem: Time to Kill - Recompiled
+Duke Nukem: Time to Kill - Overkill
 
 1. Unpack this whole folder, for example to C:\Games. (Do not start the game
    inside the .zip.) Wait until Windows is done, and do not skip a file.

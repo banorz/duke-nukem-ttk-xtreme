@@ -71,7 +71,7 @@ psxrecomp_add_game_runtime(psx-runtime
     # ENABLE_NETPLAY_IF_PRESENT
     # NETPLAY_LOBBY_URL "ws://netplay.retcomm.net:8765"
     ENABLE_SETUP_WIZARD
-    WINDOW_TITLE "Duke Nukem: Time to Kill - Recompiled"
+    WINDOW_TITLE "Duke Nukem: Time to Kill - Overkill"
     EXE_NAME "Duke_Nukem__Time_to_Kill_Recompiled"
     DEFAULT_GAME_CONFIG_PATH "game.toml"
     MAX_PLAYERS 2

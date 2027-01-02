@@ -72,7 +72,7 @@ def runtime_headers():
 
 def release_config(text):
     """game.local.toml without the developer's names."""
-    out = re.sub(r'\A(#[^\n]*\n)+', '# Duke Nukem: Time to Kill - Recompiled\n', text)
+    out = re.sub(r'\A(#[^\n]*\n)+', '# Duke Nukem: Time to Kill - Overkill\n', text)
     out = re.sub(r'^disc = .*$', 'disc = ""', out, flags=re.M)
     return out
 

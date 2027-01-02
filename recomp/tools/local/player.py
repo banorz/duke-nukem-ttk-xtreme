@@ -176,7 +176,7 @@ class Release(run.Place):
         return self.home / setup_engine.GAME
 
     def describe(self, exe):
-        return f'Duke Nukem: Time to Kill - Recompiled {self.version}'
+        return f'Duke Nukem: Time to Kill - Overkill {self.version}'
 
     def disc(self):
         return self.disc_path

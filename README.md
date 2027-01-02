@@ -29,7 +29,7 @@ program, with a renderer, controls, cameras and menus written for it on top.
 **No game data is included.** You need your own USA disc, SLUS-00583. The
 European disc (SLES-01515) is a different release and will not work.
 
-[Controls](#controls) | [Build it](#build-it-yourself) | [Game manual](GAME_MANUAL.md) | [Status](documentation/00-status.md) | [Job board](MODERNIZATION_JOBS.md) | [Documentation](documentation/README.md)
+[Controls](#controls) | [Graphics options](#graphics-options) | [Build it](#build-it-yourself) | [Game manual](GAME_MANUAL.md) | [Status](documentation/00-status.md) | [Job board](MODERNIZATION_JOBS.md) | [Documentation](documentation/README.md)
 
 ## Controls
 
@@ -56,8 +56,8 @@ game. Controllers work too, and have their own list there.
 
 This is a fork of
 [MusicMonsterMod/duke-nukem-time-to-kill-recomp](https://github.com/MusicMonsterMod/duke-nukem-time-to-kill-recomp).
-The port itself, everything described below, is MusicMonsterMod's work; thank
-you for it, and for publishing it. The fork lives on the `main` branch
+The port itself, everything from [What we did to Duke](#what-we-did-to-duke)
+on, is MusicMonsterMod's work; thank you for it, and for publishing it. The fork lives on the `main` branch
 (`upstream-main` is the original's, as it was when the fork began) and adds:
 
 - **A native Windows build** with MinGW-w64 (MSYS2), no WSL.
@@ -71,10 +71,17 @@ you for it, and for publishing it. The fork lives on the `main` branch
   where the graphics processor cannot draw 60 pictures a second: the game
   then runs slow. Even where it holds, the pictures are not evenly spaced.
 - **A launch panel** to pick the graphics device and the disc image.
-- **Picture options**: FXAA, ambient occlusion, a CRT filter, a DOUBLE texture
-  filter that doubles texels without blurring them, water ripples, character
-  shadows whose parts no longer overlap.
-- **Per-room reverb**, under OPTIONS > SOUND > REVERB.
+- **New graphics effects**: reflections on floors and water, glints and halos
+  from lamps, soft live shadows, bloom and more, each with its own switch. See
+  [Graphics options](#graphics-options). Character shadows no longer show where
+  their parts overlap.
+- **Sound options**, under OPTIONS > SOUND: REVERB echoes by the place (street,
+  room, hall, under water), HD SOUND plays sounds with clearer highs.
+- **Short loads**: they run at the computer's speed, not the console's. In one
+  test a load went from about 7 seconds to about 2. `PSX_TURBO_LOADS=0` in the
+  environment brings the console's speed back.
+- **A steady game speed**: when the graphics card is busy, fewer pictures are
+  shown instead of the game slowing down.
 - **Options that apply at once**; only RESOLUTION waits for the next start.
 
 It also makes choices the original does not: Vanilla mode and the software
@@ -83,6 +90,40 @@ and Linux has not been re-tested since these changes. Framework changes are in
 `recomp/patches/time-to-kill-windows.patch`. Licenses are unchanged; see
 [Credits](#credits). PSXRecomp is PolyForm Noncommercial, so this fork is
 non-commercial as well. As in the original, **no game data is included**.
+
+### Graphics options
+
+All in **OPTIONS > DISPLAY**, and all change the picture at once.
+
+| Option | What it does | Values (default in bold) |
+| --- | --- | --- |
+| REFLECTIONS | Floors mirror what is in the picture, more at a low angle and only where the floor looks like it shines | OFF, **ON** |
+| WATER | Water mirrors what is in the picture, and ripples | ORIGINAL, **REFLECTIVE** |
+| LIGHT GLINTS | Lamps in sight glint on floors and walls that shine | OFF, **ON** |
+| LIGHT HALOS | A glow in the air around lamps in sight, fire and shots | OFF, **ON** |
+| CONTACT SHADOWS | Short shadows where things meet the ground and the walls | OFF, **ON** |
+| BLOOM | Light spills around neon, fire and muzzle flashes | OFF, SOFT, NORMAL, **STRONG** |
+| LIVE SHADOWS | Shadows from blasts and flickering lamps. SOFT is crisp near what casts the shadow and blurs with distance | SOFT, SIMPLE, OFF (set by GRAPHICS) |
+| AMBIENT OCCLUSION | Soft shade in corners and where things meet | **OFF**, ON |
+| HAZE | Far things fade into the sky or the dark | **OFF**, ON |
+| MOTION BLUR | The world smears a little when the view turns fast; Duke stays sharp | **OFF**, ON |
+| COLOR | The tone of the picture; BRIGHT lifts the dark end | **ORIGINAL**, VIVID, FILM, BRIGHT |
+| ANTIALIASING | Smooths jagged edges (FXAA) | **OFF**, ON |
+| TEXTURE FILTER | DOUBLE makes the texture pixels twice as fine without blurring them; SHARP cleans their edges; SMOOTH blurs | **NEAREST**, DOUBLE, SHARP, SMOOTH |
+| CRT FILTER | Scan lines and phosphor stripes of a 1998 television | **OFF**, FLAT, CURVED |
+
+Good to know:
+
+- **GRAPHICS** (SIMPLE to ULTRA) sets resolution, lighting, live shadows and
+  draw distance. It leaves the other rows of this table as they are, so if the
+  game is heavy for your graphics card, turn those off one by one.
+- Glints and halos need **LIGHTING** on ENHANCED or RELIT, live shadows need
+  RELIT, and all three need the POLYMORPH renderer.
+- Reflections can only show what is already in the picture: something behind
+  the camera or off the edge is not mirrored.
+- With MOTION BLUR on, enemies smear along with the world.
+- These effects were checked on Windows. They have not been tried on Android
+  or Linux.
 
 ## What we did to Duke
 
